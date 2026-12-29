@@ -93,6 +93,9 @@ static esp_err_t handle_api_state_get(httpd_req_t *req)
     cJSON_AddStringToObject(root, "fw_name", PANDA_FW_NAME);
     cJSON_AddStringToObject(root, "fw_version", PANDA_FW_VERSION);
     cJSON_AddNumberToObject(root, "backlight", backlight_get_percent());
+    cJSON_AddNumberToObject(root, "bl_timeout_min", backlight_get_timeout_min());
+    cJSON_AddNumberToObject(root, "sleep_timeout_min", backlight_get_sleep_min());
+    cJSON_AddBoolToObject(root, "sleeping", backlight_is_sleeping());
 
     uint64_t up_s = (uint64_t)(esp_timer_get_time() / 1000000ULL);
     char up_buf[24];
@@ -413,10 +416,17 @@ static esp_err_t handle_api_cmd_post(httpd_req_t *req)
         err = bambu_mqtt_ams_set_filament(ams_id, tray_id, mat, rgb);
     } else if (strcmp(cmd, "backlight") == 0) {
         const cJSON *v = cJSON_GetObjectItem(root, "pct");
-        int pct = cJSON_IsNumber(v) ? v->valueint : 80;
-        if (pct < 5) pct = 5;
-        if (pct > 100) pct = 100;
-        err = backlight_set_percent((uint8_t)pct, true);
+        int pct = cJSON_IsNumber(v) ? v->valueint : 100;
+        err = backlight_set_percent((uint8_t)pct, false);
+    } else if (strcmp(cmd, "set_bl_timeout") == 0) {
+        const cJSON *v = cJSON_GetObjectItem(root, "minutes");
+        err = backlight_set_timeout_min(cJSON_IsNumber(v) ? (uint8_t)v->valueint : 0);
+    } else if (strcmp(cmd, "set_sleep_timeout") == 0) {
+        const cJSON *v = cJSON_GetObjectItem(root, "minutes");
+        err = backlight_set_sleep_min(cJSON_IsNumber(v) ? (uint8_t)v->valueint : 0);
+    } else if (strcmp(cmd, "wake") == 0) {
+        backlight_notify_activity();
+        err = ESP_OK;
     } else if (strcmp(cmd, "set_tz") == 0) {
         const cJSON *v = cJSON_GetObjectItem(root, "offset");
         wifi_manager_set_tz_offset(cJSON_IsNumber(v) ? v->valueint : 0);

@@ -32,7 +32,7 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 ### Hardware & Core Drivers
 - **800×480 16-bit RGB565 IPS Display** (`esp_lcd_panel_rgb`, DE mode, 14.8 MHz PCLK, dual PSRAM framebuffers + internal SRAM bounce buffer)
 - **Goodix GT911 Capacitive Touch** on `I2C0` with automatic `0x5D` / `0x14` address detection
-- **Smooth LEDC PWM Backlight** on `GPIO21` with slew-rate ramping and debounced NVS persistence
+- **Backlight Timeout & Idle Sleep** on `GPIO21` with configurable dim timeout (`1`, `5`, `15`, `30` min, or `Always on`, stepping `100% → 5%`), plus screen-off idle sleep when not printing (`OFF`, `5`, `15` min) with Wi-Fi modem sleep, tap-to-wake, and a responsive Web UI
 - **Panda Sense (AHT30)** ambient temperature & humidity sensor on expansion `I2C1` (`GPIO3`/`GPIO4`, `0x38`) with CRC-8 verification
 - **Wi-Fi STA Manager & Network Clock** with AP scanning, on-screen keyboard, NVS credential storage, SNTP time sync, and configurable UTC timezone offset
 
@@ -51,7 +51,7 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 3. **AMS** — 4 AMS slots + External Spool with filament color & type editor popups, Load/Unload controls, and active tray indicator
 4. **Buddy** *(optional)* — Bambuddy fleet overview, queue, archives, and cog configuration modal
 5. **Printers** — Saved printer slots (Select / Edit / Delete) and live LAN SSDP discovery list
-6. **Settings & OTA** — Wi-Fi scanner, backlight slider, CPU & SRAM/PSRAM telemetry, timezone selector, Web OTA `.bin` upload, OTA slot switcher, Reboot, and **Extra → Buddy** toggle
+6. **Settings & OTA** — Wi-Fi scanner, Backlight Timeout (`1m` / `5m` / `15m` / `30m` / `Always on`), Device Sleep when not printing (`OFF` / `5m` / `15m`), CPU & SRAM/PSRAM telemetry, timezone selector, Web OTA `.bin` upload, OTA slot switcher, Reboot, and **Extra → Buddy** toggle
 
 ---
 

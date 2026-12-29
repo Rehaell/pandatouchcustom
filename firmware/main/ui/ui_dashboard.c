@@ -146,11 +146,16 @@ static lv_obj_t *s_ta_bkey              = NULL;
 static lv_obj_t *s_bkb                  = NULL;
 
 /* Settings page */
+static lv_obj_t *s_card_wifi            = NULL;
+static lv_obj_t *s_card_power           = NULL;
 static lv_obj_t *s_lbl_wifi_status      = NULL;
 static lv_obj_t *s_wifi_list            = NULL;
 static lv_obj_t *s_btn_wifi_scan        = NULL;
-static lv_obj_t *s_slider_bl            = NULL;
-static lv_obj_t *s_lbl_bl               = NULL;
+static lv_obj_t *s_lbl_bl_hdr           = NULL;
+static lv_obj_t *s_lbl_sleep_hdr        = NULL;
+static lv_obj_t *s_bl_tmo_btns[5]       = {0};
+static lv_obj_t *s_sleep_btns[3]        = {0};
+static int       s_wifi_layout_mode     = -1; /* -1=unset, 0=expanded wifi, 1=compact wifi */
 static lv_obj_t *s_lbl_tz               = NULL;
 static lv_obj_t *s_lbl_sys_hw           = NULL;
 static lv_obj_t *s_lbl_ota_info         = NULL;
@@ -977,33 +982,95 @@ static void refresh_discovered_list(void)
 }
 
 /* ---------------- Settings & Wi-Fi Callbacks ---------------- */
-static void apply_brightness(uint8_t pct, bool save_nvs)
-{
-    if (pct < 5) pct = 5;
-    if (pct > 100) pct = 100;
-    backlight_set_percent(pct, save_nvs);
+static const uint8_t s_bl_tmo_vals[5] = { 1, 5, 15, 30, 0 };
+static const uint8_t s_sleep_vals[3]  = { 0, 5, 15 };
 
-    char buf[12];
-    snprintf(buf, sizeof(buf), "%u%%", pct);
-    if (s_slider_bl) lv_slider_set_value(s_slider_bl, pct, LV_ANIM_OFF);
-    if (s_lbl_bl)    lv_label_set_text(s_lbl_bl, buf);
+static void refresh_power_buttons(void)
+{
+    uint8_t cur_bl = backlight_get_timeout_min();
+    for (int i = 0; i < 5; i++) {
+        if (!s_bl_tmo_btns[i]) continue;
+        bool sel = (cur_bl == s_bl_tmo_vals[i]);
+        lv_obj_set_style_bg_color(s_bl_tmo_btns[i], sel ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_bl_tmo_btns[i], 0);
+        if (l) lv_obj_set_style_text_color(l, sel ? COL_BG : COL_TEXT, 0);
+    }
+
+    uint8_t cur_slp = backlight_get_sleep_min();
+    for (int i = 0; i < 3; i++) {
+        if (!s_sleep_btns[i]) continue;
+        bool sel = (cur_slp == s_sleep_vals[i]);
+        lv_obj_set_style_bg_color(s_sleep_btns[i], sel ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_sleep_btns[i], 0);
+        if (l) lv_obj_set_style_text_color(l, sel ? COL_BG : COL_TEXT, 0);
+    }
 }
 
-static void on_bl_slider_event(lv_event_t *e)
+static void update_settings_left_layout(bool wifi_connected)
 {
-    lv_event_code_t code = lv_event_get_code(e);
-    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_RELEASED) {
+    int mode = wifi_connected ? 1 : 0;
+    if (mode == s_wifi_layout_mode || !s_card_wifi || !s_card_power || !s_wifi_list) {
         return;
     }
-    int32_t val = lv_slider_get_value(lv_event_get_target(e));
-    if (val < 5) val = 5;
-    if (val > 100) val = 100;
-    backlight_set_percent((uint8_t)val, true);
-    if (s_lbl_bl) {
-        char buf[12];
-        snprintf(buf, sizeof(buf), "%ld%%", (long)val);
-        lv_label_set_text(s_lbl_bl, buf);
+    s_wifi_layout_mode = mode;
+
+    if (wifi_connected) {
+        /* Compact Wi-Fi card & minimal list; expanded Display & Sleep controls */
+        lv_obj_set_size(s_card_wifi, 336, 146);
+        lv_obj_align(s_card_wifi, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_set_size(s_wifi_list, 314, 56);
+        lv_obj_align(s_wifi_list, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+        lv_obj_set_size(s_card_power, 336, 258);
+        lv_obj_align(s_card_power, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        if (s_lbl_bl_hdr)    lv_obj_align(s_lbl_bl_hdr, LV_ALIGN_TOP_LEFT, 0, 26);
+        for (int i = 0; i < 5; i++) {
+            if (!s_bl_tmo_btns[i]) continue;
+            lv_obj_set_size(s_bl_tmo_btns[i], 58, 60);
+            lv_obj_align(s_bl_tmo_btns[i], LV_ALIGN_TOP_LEFT, i * 63, 50);
+        }
+        if (s_lbl_sleep_hdr) lv_obj_align(s_lbl_sleep_hdr, LV_ALIGN_TOP_LEFT, 0, 128);
+        for (int i = 0; i < 3; i++) {
+            if (!s_sleep_btns[i]) continue;
+            lv_obj_set_size(s_sleep_btns[i], 100, 60);
+            lv_obj_align(s_sleep_btns[i], LV_ALIGN_TOP_LEFT, i * 106, 152);
+        }
+    } else {
+        /* Expanded Wi-Fi list for scanning; compact Display & Sleep controls */
+        lv_obj_set_size(s_card_wifi, 336, 244);
+        lv_obj_align(s_card_wifi, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_set_size(s_wifi_list, 314, 154);
+        lv_obj_align(s_wifi_list, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+        lv_obj_set_size(s_card_power, 336, 160);
+        lv_obj_align(s_card_power, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        if (s_lbl_bl_hdr)    lv_obj_align(s_lbl_bl_hdr, LV_ALIGN_TOP_LEFT, 0, 20);
+        for (int i = 0; i < 5; i++) {
+            if (!s_bl_tmo_btns[i]) continue;
+            lv_obj_set_size(s_bl_tmo_btns[i], 58, 32);
+            lv_obj_align(s_bl_tmo_btns[i], LV_ALIGN_TOP_LEFT, i * 63, 40);
+        }
+        if (s_lbl_sleep_hdr) lv_obj_align(s_lbl_sleep_hdr, LV_ALIGN_TOP_LEFT, 0, 78);
+        for (int i = 0; i < 3; i++) {
+            if (!s_sleep_btns[i]) continue;
+            lv_obj_set_size(s_sleep_btns[i], 100, 32);
+            lv_obj_align(s_sleep_btns[i], LV_ALIGN_TOP_LEFT, i * 106, 98);
+        }
     }
+}
+
+static void on_bl_timeout_click(lv_event_t *e)
+{
+    uint8_t mins = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    backlight_set_timeout_min(mins);
+    refresh_power_buttons();
+}
+
+static void on_sleep_timeout_click(lv_event_t *e)
+{
+    uint8_t mins = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    backlight_set_sleep_min(mins);
+    refresh_power_buttons();
 }
 
 static void close_wifi_modal(void)
@@ -1202,6 +1269,7 @@ static void ui_refresh_cb(lv_timer_t *timer)
         lv_label_set_text(s_lbl_wifi_status, "Wi-Fi not connected");
         lv_label_set_text(s_lbl_web_hint, "Connect Wi-Fi in Settings for LAN & Web setup");
     }
+    update_settings_left_layout(wst.state == WIFI_STATE_CONNECTED);
 
     if (s_prev_scanning && !wst.scanning) {
         s_wifi_list_dirty = true;
@@ -1312,6 +1380,8 @@ static void ui_refresh_cb(lv_timer_t *timer)
     bool is_printing = (strcmp(tel.gcode_state, "RUNNING") == 0 ||
                         strcmp(tel.gcode_state, "PAUSE") == 0 ||
                         strcmp(tel.gcode_state, "PREPARE") == 0);
+    backlight_set_printing(is_printing);
+    refresh_power_buttons();
     bool th_ready = false, th_loading = false, th_jpeg = false;
     uint32_t th_ver = 0;
     uint16_t th_w = 0, th_h = 0;
@@ -2155,11 +2225,11 @@ static void build_printers_page(lv_obj_t *p)
 
 static void build_settings_page(lv_obj_t *p)
 {
-    /* Left: Wi-Fi */
-    lv_obj_t *c_wf = create_card(p, "Wi-Fi (2.4 GHz)", 336, 414);
-    lv_obj_align(c_wf, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* Left Top: Wi-Fi (dynamically shrinks when connected) */
+    s_card_wifi = create_card(p, "Wi-Fi (2.4 GHz)", 336, 244);
+    lv_obj_align(s_card_wifi, LV_ALIGN_TOP_LEFT, 0, 0);
 
-    s_lbl_wifi_status = lv_label_create(c_wf);
+    s_lbl_wifi_status = lv_label_create(s_card_wifi);
     lv_label_set_text(s_lbl_wifi_status, "Wi-Fi not connected");
     lv_obj_set_style_text_font(s_lbl_wifi_status, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_wifi_status, COL_TEXT, 0);
@@ -2167,51 +2237,66 @@ static void build_settings_page(lv_obj_t *p)
     lv_label_set_long_mode(s_lbl_wifi_status, LV_LABEL_LONG_DOT);
     lv_obj_align(s_lbl_wifi_status, LV_ALIGN_TOP_LEFT, 0, 30);
 
-    s_btn_wifi_scan = create_btn(c_wf, "Scan", 76, 34, COL_ACCENT, COL_BG, on_wifi_scan_click, NULL);
+    s_btn_wifi_scan = create_btn(s_card_wifi, "Scan", 76, 34, COL_ACCENT, COL_BG, on_wifi_scan_click, NULL);
     lv_obj_align(s_btn_wifi_scan, LV_ALIGN_TOP_RIGHT, 0, 22);
 
-    s_wifi_list = lv_list_create(c_wf);
-    lv_obj_set_size(s_wifi_list, 314, 326);
+    s_wifi_list = lv_list_create(s_card_wifi);
+    lv_obj_set_size(s_wifi_list, 314, 154);
     lv_obj_align(s_wifi_list, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_color(s_wifi_list, COL_BG, 0);
     lv_obj_set_style_border_color(s_wifi_list, COL_BORDER, 0);
     lv_list_add_text(s_wifi_list, "Tap 'Scan' to find 2.4 GHz Wi-Fi networks.");
 
-    /* Right Top: Display, CPU/Memory & OTA (336 x 324) */
-    lv_obj_t *c_sys = create_card(p, "Display, System & OTA", 336, 324);
+    /* Left Bottom: Display & Sleep Controls (dynamically expands when Wi-Fi connected) */
+    s_card_power = create_card(p, "Display & Sleep", 336, 160);
+    lv_obj_align(s_card_power, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    s_lbl_bl_hdr = lv_label_create(s_card_power);
+    lv_label_set_text(s_lbl_bl_hdr, "Backlight Timeout (100% -> 5%)");
+    lv_obj_set_style_text_font(s_lbl_bl_hdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_bl_hdr, COL_TEXT, 0);
+    lv_obj_align(s_lbl_bl_hdr, LV_ALIGN_TOP_LEFT, 0, 20);
+
+    const char *bl_lbls[5] = { "1m", "5m", "15m", "30m", "On" };
+    for (int i = 0; i < 5; i++) {
+        s_bl_tmo_btns[i] = create_btn(s_card_power, bl_lbls[i], 58, 32, COL_SURFACE_ALT, COL_TEXT,
+                                      on_bl_timeout_click, (void *)(uintptr_t)s_bl_tmo_vals[i]);
+        lv_obj_align(s_bl_tmo_btns[i], LV_ALIGN_TOP_LEFT, i * 63, 40);
+    }
+
+    s_lbl_sleep_hdr = lv_label_create(s_card_power);
+    lv_label_set_text(s_lbl_sleep_hdr, "Idle Sleep (Not Printing)");
+    lv_obj_set_style_text_font(s_lbl_sleep_hdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_sleep_hdr, COL_TEXT, 0);
+    lv_obj_align(s_lbl_sleep_hdr, LV_ALIGN_TOP_LEFT, 0, 78);
+
+    const char *slp_lbls[3] = { "OFF", "5 min", "15 min" };
+    for (int i = 0; i < 3; i++) {
+        s_sleep_btns[i] = create_btn(s_card_power, slp_lbls[i], 100, 32, COL_SURFACE_ALT, COL_TEXT,
+                                     on_sleep_timeout_click, (void *)(uintptr_t)s_sleep_vals[i]);
+        lv_obj_align(s_sleep_btns[i], LV_ALIGN_TOP_LEFT, i * 106, 98);
+    }
+
+    /* Right Top: System & OTA (336 x 324) */
+    lv_obj_t *c_sys = create_card(p, "System & OTA", 336, 324);
     lv_obj_align(c_sys, LV_ALIGN_TOP_RIGHT, 0, 0);
-
-    lv_obj_t *l_bl = lv_label_create(c_sys);
-    lv_label_set_text(l_bl, "Backlight");
-    lv_obj_set_style_text_color(l_bl, COL_TEXT, 0);
-    lv_obj_align(l_bl, LV_ALIGN_TOP_LEFT, 0, 22);
-
-    s_lbl_bl = lv_label_create(c_sys);
-    lv_obj_set_style_text_color(s_lbl_bl, COL_ACCENT, 0);
-    lv_obj_align(s_lbl_bl, LV_ALIGN_TOP_RIGHT, 0, 22);
-
-    s_slider_bl = lv_slider_create(c_sys);
-    lv_slider_set_range(s_slider_bl, 5, 100);
-    lv_obj_set_size(s_slider_bl, 304, 14);
-    lv_obj_align(s_slider_bl, LV_ALIGN_TOP_MID, 0, 48);
-    lv_obj_add_event_cb(s_slider_bl, on_bl_slider_event, LV_EVENT_ALL, NULL);
 
     s_lbl_sys_hw = lv_label_create(c_sys);
     lv_label_set_text(s_lbl_sys_hw, "CPU: ESP32-S3\nSRAM / PSRAM: ...");
     lv_obj_set_style_text_font(s_lbl_sys_hw, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_sys_hw, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 3, 0);
-    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 72);
+    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 4, 0);
+    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 28);
 
     /* Timezone selector for SNTP clock */
     lv_obj_t *l_tz_t = lv_label_create(c_sys);
     lv_label_set_text(l_tz_t, "Clock TZ:");
     lv_obj_set_style_text_font(l_tz_t, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(l_tz_t, COL_MUTED, 0);
-    lv_obj_align(l_tz_t, LV_ALIGN_TOP_LEFT, 0, 134);
+    lv_obj_align(l_tz_t, LV_ALIGN_TOP_LEFT, 0, 96);
 
-    lv_obj_t *b_tzm = create_btn(c_sys, "-", 40, 28, COL_SURFACE_ALT, COL_TEXT, on_tz_nudge, (void *)(intptr_t)-1);
-    lv_obj_align(b_tzm, LV_ALIGN_TOP_LEFT, 82, 128);
+    lv_obj_t *b_tzm = create_btn(c_sys, "-", 42, 30, COL_SURFACE_ALT, COL_TEXT, on_tz_nudge, (void *)(intptr_t)-1);
+    lv_obj_align(b_tzm, LV_ALIGN_TOP_LEFT, 82, 90);
 
     s_lbl_tz = lv_label_create(c_sys);
     char tzbuf[16];
@@ -2219,25 +2304,25 @@ static void build_settings_page(lv_obj_t *p)
     lv_label_set_text(s_lbl_tz, tzbuf);
     lv_obj_set_style_text_font(s_lbl_tz, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_tz, COL_ACCENT, 0);
-    lv_obj_align(s_lbl_tz, LV_ALIGN_TOP_LEFT, 134, 134);
+    lv_obj_align(s_lbl_tz, LV_ALIGN_TOP_LEFT, 136, 96);
 
-    lv_obj_t *b_tzp = create_btn(c_sys, "+", 40, 28, COL_SURFACE_ALT, COL_TEXT, on_tz_nudge, (void *)(intptr_t)1);
-    lv_obj_align(b_tzp, LV_ALIGN_TOP_LEFT, 200, 128);
+    lv_obj_t *b_tzp = create_btn(c_sys, "+", 42, 30, COL_SURFACE_ALT, COL_TEXT, on_tz_nudge, (void *)(intptr_t)1);
+    lv_obj_align(b_tzp, LV_ALIGN_TOP_LEFT, 204, 90);
 
     s_lbl_ota_info = lv_label_create(c_sys);
     lv_label_set_text(s_lbl_ota_info, "Checking OTA...");
     lv_obj_set_style_text_font(s_lbl_ota_info, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_ota_info, COL_MUTED, 0);
-    lv_obj_set_style_text_line_space(s_lbl_ota_info, 3, 0);
+    lv_obj_set_style_text_line_space(s_lbl_ota_info, 4, 0);
     lv_obj_set_width(s_lbl_ota_info, 310);
     lv_label_set_long_mode(s_lbl_ota_info, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 162);
+    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 140);
 
-    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 38,
+    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 40,
                                    COL_BLUE, COL_BG, on_switch_slot_click, NULL);
-    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -44);
+    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -48);
 
-    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 38,
+    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 40,
                                  COL_RED, COL_TEXT, on_reboot_click, NULL);
     lv_obj_align(b_reb, LV_ALIGN_BOTTOM_MID, 0, 0);
 
@@ -2377,7 +2462,7 @@ esp_err_t ui_dashboard_init(void)
     build_settings_page(s_pages[5]);
 
     select_page(0);
-    apply_brightness(backlight_get_percent(), false);
+    refresh_power_buttons();
 
     lv_timer_create(ui_refresh_cb, 1000, NULL);
 

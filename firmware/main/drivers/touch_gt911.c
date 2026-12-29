@@ -1,4 +1,5 @@
 #include "touch_gt911.h"
+#include "backlight.h"
 #include "board_config.h"
 #include "display_rgb.h"
 
@@ -18,6 +19,7 @@ static const char *TAG = "touch_gt911";
 
 static touch_gt911_info_t s_info = {0};
 static lv_indev_drv_t s_indev_drv;
+static bool s_swallow_wake = false;
 
 static esp_err_t gt911_read_reg(uint8_t addr, uint16_t reg, uint8_t *buf, size_t len)
 {
@@ -95,6 +97,11 @@ static void lvgl_touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 
                 if (!s_info.pressed) {
                     s_info.touch_count++;
+                    if (backlight_notify_activity()) {
+                        s_swallow_wake = true;
+                    }
+                } else {
+                    backlight_notify_activity();
                 }
                 s_info.pressed = true;
                 s_info.last_x = x;
@@ -102,6 +109,7 @@ static void lvgl_touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             }
         } else {
             s_info.pressed = false;
+            s_swallow_wake = false;
         }
         /* Always clear status register after reading */
         gt911_write_reg_u8(s_info.i2c_addr, GT911_REG_STATUS, 0x00);
@@ -109,7 +117,7 @@ static void lvgl_touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 
     data->point.x = s_info.last_x;
     data->point.y = s_info.last_y;
-    data->state = s_info.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->state = (s_info.pressed && !s_swallow_wake) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 esp_err_t touch_gt911_init(void)
