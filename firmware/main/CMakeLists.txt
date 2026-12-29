@@ -1,0 +1,25 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "drivers/backlight.c"
+        "drivers/display_rgb.c"
+        "drivers/touch_gt911.c"
+        "drivers/sensor_aht30.c"
+        "drivers/wifi_manager.c"
+        "ui/ui_dashboard.c"
+    INCLUDE_DIRS
+        "."
+        "drivers"
+        "ui"
+    REQUIRES
+        driver
+        esp_lcd
+        esp_timer
+        esp_wifi
+        esp_event
+        esp_netif
+        nvs_flash
+        esp_psram
+        spi_flash
+        lvgl
+)
