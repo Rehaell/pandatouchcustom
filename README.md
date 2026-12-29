@@ -20,6 +20,13 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 
 ---
 
+## TODO
+
+- [ ] Fix the Thumbnail/layer snapshot on main screen
+- [ ] Enable Panda Branch Plus integration via custom firmware
+
+---
+
 ## Features
 
 ### Hardware & Core Drivers
@@ -124,13 +131,6 @@ Once connected to Wi-Fi, open `http://<panda-touch-ip>/` in any browser, navigat
   Lower `PANDA_LCD_PCLK_HZ` in `firmware/main/board_config.h` (e.g., from `14800000` to `12000000`) or increase `PANDA_LCD_BOUNCE_LINES` to `16`.
 - **Touch not responding?**
   Check the serial monitor (`idf.py monitor`) for `touch_gt911` logs. The driver automatically checks both `0x5D` and `0x14` after hardware reset.
-
----
-
-## TODO
-
-- [ ] Fix the Thumbnail/layer snapshot on main screen
-- [ ] Enable Panda Branch Plus integration via custom firmware
 
 ---
 
