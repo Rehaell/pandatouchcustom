@@ -19,7 +19,7 @@
 
 /* ---------------- Firmware Metadata ---------------- */
 #define PANDA_FW_NAME              "PandaTouch Custom"
-#define PANDA_FW_VERSION           "0.10.8"
+#define PANDA_FW_VERSION           "0.10.10"
 
 /* ---------------- Display (800x480 16-bit RGB565 DE Mode) ---------------- */
 #define PANDA_LCD_H_RES            800
@@ -70,7 +70,7 @@
 #define PANDA_BL_LEDC_TIMER        LEDC_TIMER_0
 #define PANDA_BL_LEDC_MODE         LEDC_LOW_SPEED_MODE
 #define PANDA_BL_LEDC_CHANNEL      LEDC_CHANNEL_0
-#define PANDA_BL_LEDC_FREQ_HZ      5000
+#define PANDA_BL_LEDC_FREQ_HZ      25000
 #define PANDA_BL_LEDC_RES          LEDC_TIMER_10_BIT
 #define PANDA_BL_DEFAULT_PCT       80
 

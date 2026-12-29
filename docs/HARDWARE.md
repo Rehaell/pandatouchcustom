@@ -39,7 +39,7 @@
 | `PCLK` | `GPIO 5` | 14.8 MHz pixel clock (`pclk_active_neg = 1`) |
 | `DE` | `GPIO 38` | Data Enable (HSYNC/VSYNC unused in DE mode) |
 | `LCD_RST` | `GPIO 46` | Active-low hardware reset |
-| `BL_PWM` | `GPIO 21` | Backlight brightness via LEDC PWM (5 kHz, 10-bit) |
+| `BL_PWM` | `GPIO 21` | Backlight brightness via LEDC PWM (25 kHz ultrasonic, 10-bit) |
 | `R0..R4` | `GPIO 6, 7, 8, 9, 10` | 5-bit Red channel |
 | `G0..G5` | `GPIO 11, 12, 13, 14, 15, 16` | 6-bit Green channel |
 | `B0..B4` | `GPIO 17, 18, 48, 47, 39` | 5-bit Blue channel |

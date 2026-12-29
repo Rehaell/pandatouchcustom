@@ -12,14 +12,18 @@
 static const char *TAG = "backlight";
 
 typedef enum {
-    BL_STATE_ACTIVE = 0, /* 100% brightness */
-    BL_STATE_DIM,        /* 5% brightness   */
+    BL_STATE_ACTIVE = 0, /* s_active_pct (10..100%) */
+    BL_STATE_DIM,        /* 5% brightness */
     BL_STATE_SLEEP,      /* 0% (screen off, Wi-Fi modem sleep, Web UI responsive) */
 } bl_state_t;
 
 static SemaphoreHandle_t s_lock            = NULL;
-static uint8_t           s_target_pct      = 100;
-static uint8_t           s_current_pct     = 100;
+static uint8_t           s_active_pct      = PANDA_BL_DEFAULT_PCT;
+static uint8_t           s_saved_pct       = PANDA_BL_DEFAULT_PCT;
+static bool              s_nvs_dirty       = false;
+static int64_t           s_last_pct_ms     = 0;
+static uint8_t           s_target_pct      = PANDA_BL_DEFAULT_PCT;
+static uint8_t           s_current_pct     = PANDA_BL_DEFAULT_PCT;
 static bl_state_t        s_state           = BL_STATE_ACTIVE;
 static uint8_t           s_bl_timeout_min  = 0; /* 0=Always on, 1, 5, 15, 30 */
 static uint8_t           s_sleep_min       = 0; /* 0=OFF, 5, 15 */
@@ -51,14 +55,16 @@ static uint8_t sanitize_sleep_timeout(uint8_t m)
     return 0; /* OFF */
 }
 
-/* Evaluates backlight dim (100% -> 5%) and idle screen-off sleep (0%) timeouts,
- * and smoothly slews PWM duty to prevent boost-converter inrush spikes. */
+/* Evaluates backlight dim (active -> 5%) and idle screen-off sleep (0%) timeouts,
+ * smoothly slews PWM duty, and debounces NVS brightness commits off UI/HTTP threads. */
 static void backlight_task(void *arg)
 {
     (void)arg;
     while (1) {
         uint8_t step_pct = 0;
         bool do_hw = false;
+        bool do_nvs = false;
+        uint8_t nvs_val = 0;
         int ps_change = 0; /* 1 = enter modem sleep, -1 = exit modem sleep */
 
         int64_t now_ms = esp_timer_get_time() / 1000;
@@ -84,10 +90,11 @@ static void backlight_task(void *arg)
                 ESP_LOGI(TAG, "Waking from screen-off idle sleep");
             }
             s_state = desired;
-            if (s_state == BL_STATE_ACTIVE)     s_target_pct = 100;
-            else if (s_state == BL_STATE_DIM)   s_target_pct = 5;
-            else                                s_target_pct = 0;
         }
+
+        if (s_state == BL_STATE_ACTIVE)     s_target_pct = s_active_pct;
+        else if (s_state == BL_STATE_DIM)   s_target_pct = 5;
+        else                                s_target_pct = 0;
 
         if (s_current_pct != s_target_pct) {
             int diff = (int)s_target_pct - (int)s_current_pct;
@@ -98,10 +105,29 @@ static void backlight_task(void *arg)
             do_hw = true;
         }
 
+        if (s_nvs_dirty && (now_ms - s_last_pct_ms) >= 2000) {
+            s_nvs_dirty = false;
+            if (s_active_pct != s_saved_pct) {
+                nvs_val = s_active_pct;
+                do_nvs = true;
+            }
+        }
+
         xSemaphoreGive(s_lock);
 
         if (do_hw) {
             apply_duty_hw(step_pct);
+        }
+        if (do_nvs) {
+            nvs_handle_t nvs;
+            if (nvs_open("panda_cfg", NVS_READWRITE, &nvs) == ESP_OK) {
+                if (nvs_set_u8(nvs, "bl_pct", nvs_val) == ESP_OK && nvs_commit(nvs) == ESP_OK) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    s_saved_pct = nvs_val;
+                    xSemaphoreGive(s_lock);
+                }
+                nvs_close(nvs);
+            }
         }
         if (ps_change == 1) {
             esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
@@ -133,10 +159,14 @@ esp_err_t backlight_init(void)
         return err;
     }
 
-    /* Restore timeout and sleep settings from NVS */
+    /* Restore brightness, timeout, and sleep settings from NVS */
     nvs_handle_t nvs;
     if (nvs_open("panda_cfg", NVS_READONLY, &nvs) == ESP_OK) {
         uint8_t val = 0;
+        if (nvs_get_u8(nvs, "bl_pct", &val) == ESP_OK && val >= 10 && val <= 100) {
+            s_active_pct = val;
+            s_saved_pct  = val;
+        }
         if (nvs_get_u8(nvs, "bl_tmo", &val) == ESP_OK) {
             s_bl_timeout_min = sanitize_bl_timeout(val);
         }
@@ -147,7 +177,7 @@ esp_err_t backlight_init(void)
     }
 
     s_state       = BL_STATE_ACTIVE;
-    s_target_pct  = 100;
+    s_target_pct  = s_active_pct;
     s_current_pct = 10; /* Ramp up smoothly on boot */
     s_last_act_ms = esp_timer_get_time() / 1000;
 
@@ -167,26 +197,25 @@ esp_err_t backlight_init(void)
     }
 
     xTaskCreatePinnedToCore(backlight_task, "backlight", 3072, NULL, 3, NULL, 0);
-    ESP_LOGI(TAG, "Backlight initialized on GPIO%d (timeout=%umin, sleep=%umin)",
-             PANDA_BL_PIN, s_bl_timeout_min, s_sleep_min);
+    ESP_LOGI(TAG, "Backlight initialized on GPIO%d (%u%% @ %u Hz, timeout=%umin, sleep=%umin)",
+             PANDA_BL_PIN, s_active_pct, PANDA_BL_LEDC_FREQ_HZ, s_bl_timeout_min, s_sleep_min);
     return ESP_OK;
 }
 
 esp_err_t backlight_set_percent(uint8_t percent, bool save_to_nvs)
 {
-    (void)save_to_nvs;
+    if (percent < 10)  percent = 10;
+    if (percent > 100) percent = 100;
     if (!s_lock) return ESP_ERR_INVALID_STATE;
+
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (percent == 0) {
-        s_state      = BL_STATE_SLEEP;
-        s_target_pct = 0;
-    } else if (percent <= 5) {
-        s_state      = BL_STATE_DIM;
-        s_target_pct = 5;
-    } else {
-        s_state       = BL_STATE_ACTIVE;
-        s_target_pct  = 100;
-        s_last_act_ms = esp_timer_get_time() / 1000;
+    s_active_pct  = percent;
+    s_state       = BL_STATE_ACTIVE;
+    s_target_pct  = s_active_pct;
+    s_last_act_ms = esp_timer_get_time() / 1000;
+    if (save_to_nvs) {
+        s_nvs_dirty   = true;
+        s_last_pct_ms = s_last_act_ms;
     }
     xSemaphoreGive(s_lock);
     return ESP_OK;
@@ -194,7 +223,7 @@ esp_err_t backlight_set_percent(uint8_t percent, bool save_to_nvs)
 
 uint8_t backlight_get_percent(void)
 {
-    return s_target_pct;
+    return s_active_pct;
 }
 
 esp_err_t backlight_set_timeout_min(uint8_t minutes)
@@ -205,7 +234,7 @@ esp_err_t backlight_set_timeout_min(uint8_t minutes)
         s_bl_timeout_min = v;
         s_last_act_ms    = esp_timer_get_time() / 1000;
         s_state          = BL_STATE_ACTIVE;
-        s_target_pct     = 100;
+        s_target_pct     = s_active_pct;
         xSemaphoreGive(s_lock);
     }
 
@@ -232,7 +261,7 @@ esp_err_t backlight_set_sleep_min(uint8_t minutes)
         s_sleep_min   = v;
         s_last_act_ms = esp_timer_get_time() / 1000;
         s_state       = BL_STATE_ACTIVE;
-        s_target_pct  = 100;
+        s_target_pct  = s_active_pct;
         xSemaphoreGive(s_lock);
     }
 
@@ -260,7 +289,7 @@ bool backlight_notify_activity(void)
         s_last_act_ms    = esp_timer_get_time() / 1000;
         if (was_dim_or_sleep) {
             s_state      = BL_STATE_ACTIVE;
-            s_target_pct = 100;
+            s_target_pct = s_active_pct;
         }
         xSemaphoreGive(s_lock);
     }
@@ -276,7 +305,7 @@ void backlight_set_printing(bool is_printing)
     if (started && s_state == BL_STATE_SLEEP) {
         s_last_act_ms = esp_timer_get_time() / 1000;
         s_state       = BL_STATE_ACTIVE;
-        s_target_pct  = 100;
+        s_target_pct  = s_active_pct;
     }
     xSemaphoreGive(s_lock);
 }

@@ -416,8 +416,10 @@ static esp_err_t handle_api_cmd_post(httpd_req_t *req)
         err = bambu_mqtt_ams_set_filament(ams_id, tray_id, mat, rgb);
     } else if (strcmp(cmd, "backlight") == 0) {
         const cJSON *v = cJSON_GetObjectItem(root, "pct");
-        int pct = cJSON_IsNumber(v) ? v->valueint : 100;
-        err = backlight_set_percent((uint8_t)pct, false);
+        int pct = cJSON_IsNumber(v) ? v->valueint : 80;
+        if (pct < 10) pct = 10;
+        if (pct > 100) pct = 100;
+        err = backlight_set_percent((uint8_t)pct, true);
     } else if (strcmp(cmd, "set_bl_timeout") == 0) {
         const cJSON *v = cJSON_GetObjectItem(root, "minutes");
         err = backlight_set_timeout_min(cJSON_IsNumber(v) ? (uint8_t)v->valueint : 0);
