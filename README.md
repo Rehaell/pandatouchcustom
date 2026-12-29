@@ -4,6 +4,22 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 
 ---
 
+## Screenshots
+
+| Home | Control |
+| :---: | :---: |
+| ![Home](docs/screenshots/home.png) | ![Control](docs/screenshots/control.png) |
+
+| AMS | Buddy (Bambuddy) |
+| :---: | :---: |
+| ![AMS](docs/screenshots/ams.png) | ![Buddy](docs/screenshots/buddy.png) |
+
+| Printers | Settings & OTA |
+| :---: | :---: |
+| ![Printers](docs/screenshots/printers.png) | ![Settings & OTA](docs/screenshots/settings.png) |
+
+---
+
 ## Features
 
 ### Hardware & Core Drivers
