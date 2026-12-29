@@ -1,11 +1,15 @@
 #include "wifi_manager.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_sntp.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -15,6 +19,32 @@ static const char *TAG = "wifi_mgr";
 
 static wifi_mgr_status_t s_status = {0};
 static SemaphoreHandle_t s_lock = NULL;
+static bool s_sntp_started = false;
+static int  s_tz_offset_h  = 0;
+
+static void apply_tz(int offset_h)
+{
+    /* POSIX TZ sign is inverted: UTC+2 is "UTC-2", UTC-5 is "UTC+5" */
+    char tz[24];
+    if (offset_h == 0) {
+        snprintf(tz, sizeof(tz), "UTC0");
+    } else {
+        snprintf(tz, sizeof(tz), "UTC%+d", -offset_h);
+    }
+    setenv("TZ", tz, 1);
+    tzset();
+}
+
+static void start_sntp_once(void)
+{
+    if (s_sntp_started) return;
+    s_sntp_started = true;
+    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_setservername(1, "time.google.com");
+    esp_sntp_init();
+    ESP_LOGI(TAG, "SNTP started (UTC%+d)", s_tz_offset_h);
+}
 
 static void lock_status(void)
 {
@@ -29,8 +59,16 @@ static void unlock_status(void)
 static void handle_scan_done(void)
 {
     uint16_t count = WIFI_MGR_MAX_APS;
-    wifi_ap_record_t records[WIFI_MGR_MAX_APS];
+    wifi_ap_record_t *records = calloc(WIFI_MGR_MAX_APS, sizeof(wifi_ap_record_t));
+    if (!records) {
+        lock_status();
+        s_status.scanning = false;
+        unlock_status();
+        return;
+    }
+
     if (esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) {
+        free(records);
         lock_status();
         s_status.scanning = false;
         unlock_status();
@@ -49,6 +87,7 @@ static void handle_scan_done(void)
     s_status.scanning = false;
     unlock_status();
 
+    free(records);
     ESP_LOGI(TAG, "Wi-Fi scan complete: %u networks found", count);
 }
 
@@ -89,6 +128,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         unlock_status();
 
         ESP_LOGI(TAG, "Connected! IP: %s (RSSI %d dBm)", s_status.ip_str, ap_info.rssi);
+        start_sntp_once();
     }
 }
 
@@ -117,6 +157,17 @@ esp_err_t wifi_manager_init(void)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    /* Load saved UTC timezone offset from NVS */
+    nvs_handle_t nvs_tz;
+    if (nvs_open("panda_cfg", NVS_READONLY, &nvs_tz) == ESP_OK) {
+        int8_t off = 0;
+        if (nvs_get_i8(nvs_tz, "tz_off", &off) == ESP_OK && off >= -12 && off <= 14) {
+            s_tz_offset_h = off;
+        }
+        nvs_close(nvs_tz);
+    }
+    apply_tz(s_tz_offset_h);
 
     /* Auto-connect if credentials were saved in NVS */
     nvs_handle_t nvs;
@@ -215,4 +266,49 @@ void wifi_manager_get_status(wifi_mgr_status_t *out)
     }
     *out = s_status;
     unlock_status();
+}
+
+bool wifi_manager_get_time_str(char *out, size_t out_sz)
+{
+    if (!out || out_sz < 17) return false;
+    time_t now = 0;
+    time(&now);
+    if (now < 1700000000) {
+        return false;
+    }
+    struct tm tm_info;
+    localtime_r(&now, &tm_info);
+    snprintf(out, out_sz, "%04d-%02d-%02d %02d:%02d",
+             tm_info.tm_year + 1900, tm_info.tm_mon + 1, tm_info.tm_mday,
+             tm_info.tm_hour, tm_info.tm_min);
+    return true;
+}
+
+void wifi_manager_set_time_epoch(int64_t epoch_sec, int utc_offset_hours)
+{
+    if (epoch_sec >= 1700000000) {
+        struct timeval tv = { .tv_sec = (time_t)epoch_sec, .tv_usec = 0 };
+        settimeofday(&tv, NULL);
+    }
+    wifi_manager_set_tz_offset(utc_offset_hours);
+}
+
+int wifi_manager_get_tz_offset(void)
+{
+    return s_tz_offset_h;
+}
+
+void wifi_manager_set_tz_offset(int utc_offset_hours)
+{
+    if (utc_offset_hours < -12) utc_offset_hours = -12;
+    if (utc_offset_hours > 14)  utc_offset_hours = 14;
+    s_tz_offset_h = utc_offset_hours;
+    apply_tz(s_tz_offset_h);
+
+    nvs_handle_t nvs;
+    if (nvs_open("panda_cfg", NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_set_i8(nvs, "tz_off", (int8_t)s_tz_offset_h);
+        nvs_commit(nvs);
+        nvs_close(nvs);
+    }
 }

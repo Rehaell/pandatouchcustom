@@ -6,11 +6,22 @@ idf_component_register(
         "drivers/touch_gt911.c"
         "drivers/sensor_aht30.c"
         "drivers/wifi_manager.c"
+        "drivers/ota_server.c"
+        "bambu/bambu_store.c"
+        "bambu/bambu_discovery.c"
+        "bambu/bambu_mqtt.c"
+        "bambu/bambu_thumb.c"
+        "bambu/bambuddy_client.c"
         "ui/ui_dashboard.c"
     INCLUDE_DIRS
         "."
         "drivers"
+        "bambu"
         "ui"
+    EMBED_TXTFILES
+        "web/index.html"
+    EMBED_FILES
+        "web/panda_idle.png"
     REQUIRES
         driver
         esp_lcd
@@ -18,6 +29,13 @@ idf_component_register(
         esp_wifi
         esp_event
         esp_netif
+        esp_http_server
+        esp_http_client
+        app_update
+        mqtt
+        mbedtls
+        json
+        lwip
         nvs_flash
         esp_psram
         spi_flash

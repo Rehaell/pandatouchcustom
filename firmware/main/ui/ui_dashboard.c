@@ -1,17 +1,23 @@
 #include "ui_dashboard.h"
 #include "board_config.h"
+#include "bambu/bambu_discovery.h"
+#include "bambu/bambu_mqtt.h"
+#include "bambu/bambu_store.h"
+#include "bambu/bambu_thumb.h"
+#include "bambu/bambuddy_client.h"
 #include "drivers/backlight.h"
 #include "drivers/display_rgb.h"
+#include "drivers/ota_server.h"
 #include "drivers/sensor_aht30.h"
 #include "drivers/touch_gt911.h"
 #include "drivers/wifi_manager.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "esp_chip_info.h"
-#include "esp_flash.h"
 #include "esp_heap_caps.h"
-#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_psram.h"
 #include "esp_system.h"
@@ -22,52 +28,146 @@
 
 static const char *TAG = "ui_dash";
 
-/* Theme palette */
-#define COL_BG          lv_color_hex(0x11141B)
-#define COL_SURFACE     lv_color_hex(0x1B202B)
-#define COL_SURFACE_ALT lv_color_hex(0x232A38)
-#define COL_BORDER      lv_color_hex(0x2E3748)
-#define COL_ACCENT      lv_color_hex(0x38BDF8)
-#define COL_GREEN       lv_color_hex(0x22C55E)
+/* Theme palette (Bambu / Panda Touch dark theme) */
+#define COL_BG          lv_color_hex(0x0E1117)
+#define COL_SURFACE     lv_color_hex(0x181D27)
+#define COL_SURFACE_ALT lv_color_hex(0x222938)
+#define COL_BORDER      lv_color_hex(0x2D3648)
+#define COL_ACCENT      lv_color_hex(0x00AE42) /* Bambu Green */
+#define COL_BLUE        lv_color_hex(0x38BDF8)
 #define COL_AMBER       lv_color_hex(0xF59E0B)
 #define COL_RED         lv_color_hex(0xEF4444)
 #define COL_TEXT        lv_color_hex(0xF1F5F9)
 #define COL_MUTED       lv_color_hex(0x94A3B8)
 
-/* Dynamic UI widget references */
-static lv_obj_t *s_lbl_top_sensor   = NULL;
-static lv_obj_t *s_lbl_top_wifi     = NULL;
-static lv_obj_t *s_lbl_top_uptime   = NULL;
+#define NUM_PAGES 6
 
-/* Overview tab */
-static lv_obj_t *s_lbl_sys_info     = NULL;
-static lv_obj_t *s_lbl_mem_info     = NULL;
-static lv_obj_t *s_lbl_env_temp     = NULL;
-static lv_obj_t *s_lbl_env_hum      = NULL;
-static lv_obj_t *s_lbl_env_status   = NULL;
-static lv_obj_t *s_lbl_i2c_scan     = NULL;
-static lv_obj_t *s_lbl_touch_info   = NULL;
-static lv_obj_t *s_slider_quick_bl  = NULL;
-static lv_obj_t *s_lbl_quick_bl     = NULL;
+/* Navigation & top bar */
+static lv_obj_t *s_pages[NUM_PAGES]     = {0};
+static lv_obj_t *s_nav_btns[NUM_PAGES]  = {0};
+static int       s_active_page          = 0;
 
-/* Display & Touch tab */
-static lv_obj_t *s_slider_disp_bl   = NULL;
-static lv_obj_t *s_lbl_disp_bl      = NULL;
-static lv_obj_t *s_touch_dot        = NULL;
-static lv_obj_t *s_lbl_touch_pad    = NULL;
+static lv_obj_t *s_lbl_top_printer      = NULL;
+static lv_obj_t *s_lbl_top_notif        = NULL;
+static lv_obj_t *s_lbl_top_sys          = NULL;
+static lv_obj_t *s_lbl_top_wifi         = NULL;
+static lv_obj_t *s_lbl_top_clock        = NULL;
 
-/* Wi-Fi tab */
-static lv_obj_t *s_lbl_wifi_status  = NULL;
-static lv_obj_t *s_wifi_list        = NULL;
-static lv_obj_t *s_btn_wifi_scan    = NULL;
-static lv_obj_t *s_wifi_modal       = NULL;
-static lv_obj_t *s_ta_wifi_pass     = NULL;
-static char      s_selected_ssid[33] = {0};
-static bool      s_wifi_list_dirty  = false;
-static bool      s_prev_scanning    = false;
+/* Home page */
+static lv_obj_t *s_lbl_job_name         = NULL;
+static lv_obj_t *s_lbl_job_state        = NULL;
+static lv_obj_t *s_bar_progress         = NULL;
+static lv_obj_t *s_lbl_progress_pct     = NULL;
+static lv_obj_t *s_lbl_job_meta         = NULL;
+static lv_obj_t *s_btn_pause_resume     = NULL;
+static lv_obj_t *s_spd_btns[4]          = {0};
+static lv_obj_t *s_img_thumb            = NULL;
+static lv_obj_t *s_lbl_home_nozzle      = NULL;
+static lv_obj_t *s_lbl_home_bed         = NULL;
+static lv_obj_t *s_lbl_home_amb_temp    = NULL;
+static lv_obj_t *s_lbl_home_amb_hum     = NULL;
+static lv_obj_t *s_sw_light             = NULL;
 
-/* Shared latest AHT30 reading updated by background sensor task */
-static aht30_reading_t s_latest_env = {0};
+/* Embedded chibi cyberpunk panda idle mascot (160x160 PNG in Flash DROM) */
+extern const uint8_t panda_idle_png_start[] asm("_binary_panda_idle_png_start");
+extern const uint8_t panda_idle_png_end[]   asm("_binary_panda_idle_png_end");
+static lv_img_dsc_t  s_idle_png_dsc     = {0};
+
+/* Cached LVGL PNG current-layer image */
+static uint8_t      *s_lv_png_buf       = NULL;
+static lv_img_dsc_t  s_lv_png_dsc       = {0};
+static uint32_t      s_lv_thumb_ver     = 0;
+static bool          s_showing_idle     = false;
+
+/* Control page */
+static float     s_jog_step_mm          = 10.0f;
+static lv_obj_t *s_step_btns[3]         = {0};
+static lv_obj_t *s_lbl_ctrl_nozzle      = NULL;
+static lv_obj_t *s_lbl_ctrl_bed         = NULL;
+static lv_obj_t *s_sl_fan_part          = NULL;
+static lv_obj_t *s_sl_fan_aux           = NULL;
+static lv_obj_t *s_sl_fan_ch            = NULL;
+static lv_obj_t *s_lbl_fan_part         = NULL;
+static lv_obj_t *s_lbl_fan_aux          = NULL;
+static lv_obj_t *s_lbl_fan_ch           = NULL;
+static int       s_target_nozzle_cache  = 0;
+static int       s_target_bed_cache     = 0;
+
+/* Home page filaments card (4 AMS slots + Ext) */
+static lv_obj_t *s_home_fil_btn[5]      = {0};
+static lv_obj_t *s_home_fil_spool[5]    = {0};
+static lv_obj_t *s_home_fil_mat[5]      = {0};
+
+/* AMS page */
+static lv_obj_t *s_lbl_ams_hdr          = NULL;
+static lv_obj_t *s_ams_cards[4]         = {0};
+static lv_obj_t *s_ams_swatch[4]        = {0};
+static lv_obj_t *s_ams_mat[4]           = {0};
+static lv_obj_t *s_ams_rem[4]           = {0};
+static lv_obj_t *s_lbl_ext_spool        = NULL;
+
+/* Printers page */
+static lv_obj_t *s_saved_list           = NULL;
+static lv_obj_t *s_disc_list            = NULL;
+static lv_obj_t *s_lbl_web_hint         = NULL;
+static size_t    s_last_disc_count      = 999;
+
+/* Printer edit modal */
+static lv_obj_t *s_pmodal               = NULL;
+static lv_obj_t *s_ta_pname             = NULL;
+static lv_obj_t *s_ta_pip               = NULL;
+static lv_obj_t *s_ta_pserial           = NULL;
+static lv_obj_t *s_ta_pcode             = NULL;
+static lv_obj_t *s_pkb                  = NULL;
+static size_t    s_edit_slot            = 0;
+static size_t    s_delete_slot          = 0;
+
+/* Filament edit modal */
+static lv_obj_t *s_fmodal               = NULL;
+static int       s_fil_ams_id           = 0;
+static int       s_fil_tray_id          = 0;
+static int       s_fil_mat_idx          = 0;
+static int       s_fil_col_idx          = 0;
+static lv_obj_t *s_fil_mat_btns[8]      = {0};
+static lv_obj_t *s_fil_col_btns[12]     = {0};
+
+/* Notification detail modal */
+static lv_obj_t *s_nmodal               = NULL;
+
+/* Buddy (Bambuddy) page & config modal */
+static lv_obj_t *s_lbl_buddy_hdr        = NULL;
+static lv_obj_t *s_lbl_buddy_stats      = NULL;
+static lv_obj_t *s_lbl_buddy_printers   = NULL;
+static lv_obj_t *s_lbl_buddy_queue      = NULL;
+static lv_obj_t *s_lbl_buddy_archives   = NULL;
+static lv_obj_t *s_bmodal               = NULL;
+static lv_obj_t *s_ta_bhost             = NULL;
+static lv_obj_t *s_ta_bkey              = NULL;
+static lv_obj_t *s_bkb                  = NULL;
+
+/* Settings page */
+static lv_obj_t *s_lbl_wifi_status      = NULL;
+static lv_obj_t *s_wifi_list            = NULL;
+static lv_obj_t *s_btn_wifi_scan        = NULL;
+static lv_obj_t *s_slider_bl            = NULL;
+static lv_obj_t *s_lbl_bl               = NULL;
+static lv_obj_t *s_lbl_tz               = NULL;
+static lv_obj_t *s_lbl_sys_hw           = NULL;
+static lv_obj_t *s_lbl_ota_info         = NULL;
+static lv_obj_t *s_btn_switch_slot      = NULL;
+static lv_obj_t *s_wifi_modal           = NULL;
+static lv_obj_t *s_ta_wifi_pass         = NULL;
+static char      s_selected_ssid[33]    = {0};
+static bool      s_prev_scanning        = false;
+static bool      s_wifi_list_dirty      = false;
+
+/* Shared state */
+static aht30_reading_t s_latest_env     = {0};
+static bool            s_auto_connected = false;
+static bool            s_syncing_ui     = false;
+
+/* Forward declarations */
+static void refresh_saved_printers_list(void);
 
 /* ---------------- Helper: Styled Card ---------------- */
 static lv_obj_t *create_card(lv_obj_t *parent, const char *title, lv_coord_t w, lv_coord_t h)
@@ -79,106 +179,833 @@ static lv_obj_t *create_card(lv_obj_t *parent, const char *title, lv_coord_t w, 
     lv_obj_set_style_border_color(card, COL_BORDER, 0);
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_radius(card, 10, 0);
-    lv_obj_set_style_pad_all(card, 12, 0);
+    lv_obj_set_style_pad_all(card, 10, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
 
     if (title && title[0] != '\0') {
         lv_obj_t *lbl = lv_label_create(card);
         lv_label_set_text(lbl, title);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
-        lv_obj_set_style_text_color(lbl, COL_ACCENT, 0);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(lbl, COL_MUTED, 0);
         lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
     }
     return card;
 }
 
-/* ---------------- Backlight Sync ---------------- */
+static lv_obj_t *create_btn(lv_obj_t *parent, const char *text, lv_coord_t w, lv_coord_t h,
+                            lv_color_t bg, lv_color_t fg, lv_event_cb_t cb, void *user_data)
+{
+    lv_obj_t *btn = lv_btn_create(parent);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, bg, 0);
+    lv_obj_set_style_radius(btn, 8, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    if (cb) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
+    }
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_color(lbl, fg, 0);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+    lv_obj_center(lbl);
+    return btn;
+}
+
+/* ---------------- Page Switching ---------------- */
+static void select_page(int idx)
+{
+    if (idx < 0 || idx >= NUM_PAGES) return;
+    s_active_page = idx;
+    for (int i = 0; i < NUM_PAGES; i++) {
+        if (s_pages[i]) {
+            if (i == idx) lv_obj_clear_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
+            else          lv_obj_add_flag(s_pages[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_nav_btns[i]) {
+            lv_obj_set_style_bg_color(s_nav_btns[i], (i == idx) ? COL_ACCENT : COL_SURFACE, 0);
+            lv_obj_t *lbl = lv_obj_get_child(s_nav_btns[i], 0);
+            if (lbl) lv_obj_set_style_text_color(lbl, (i == idx) ? COL_BG : COL_MUTED, 0);
+        }
+    }
+}
+
+static void on_nav_click(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    select_page(idx);
+}
+
+/* ---------------- Home Callbacks ---------------- */
+static void on_pause_resume_click(lv_event_t *e)
+{
+    (void)e;
+    bambu_telemetry_t tel;
+    bambu_mqtt_get_telemetry(&tel);
+    if (strcmp(tel.gcode_state, "PAUSE") == 0) {
+        bambu_mqtt_resume();
+    } else {
+        bambu_mqtt_pause();
+    }
+}
+
+static void on_stop_confirm_cb(lv_event_t *e)
+{
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    const char *txt = lv_msgbox_get_active_btn_text(mbox);
+    if (txt && strcmp(txt, "Stop") == 0) {
+        bambu_mqtt_stop();
+    }
+    lv_msgbox_close(mbox);
+}
+
+static void on_stop_click(lv_event_t *e)
+{
+    (void)e;
+    static const char *btns[] = { "Cancel", "Stop", "" };
+    lv_obj_t *mbox = lv_msgbox_create(NULL, "Stop Print?", "Cancel the current print job?", btns, false);
+    lv_obj_center(mbox);
+    lv_obj_add_event_cb(mbox, on_stop_confirm_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void on_speed_click(lv_event_t *e)
+{
+    int lvl = (int)(intptr_t)lv_event_get_user_data(e);
+    bambu_mqtt_set_speed(lvl);
+}
+
+static void on_light_toggle(lv_event_t *e)
+{
+    if (s_syncing_ui) return;
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    bambu_mqtt_set_chamber_light(on);
+}
+
+static void on_thermal_btn_click(lv_event_t *e)
+{
+    (void)e;
+    select_page(1); /* Jump to Control screen */
+}
+
+static void on_open_ams_click(lv_event_t *e)
+{
+    (void)e;
+    select_page(2); /* Jump to AMS screen */
+}
+
+/* ---------------- Control Callbacks ---------------- */
+static void on_step_click(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    const float steps[3] = { 1.0f, 10.0f, 50.0f };
+    s_jog_step_mm = steps[idx];
+    for (int i = 0; i < 3; i++) {
+        if (s_step_btns[i]) {
+            lv_obj_set_style_bg_color(s_step_btns[i], (i == idx) ? COL_ACCENT : COL_SURFACE_ALT, 0);
+            lv_obj_t *l = lv_obj_get_child(s_step_btns[i], 0);
+            if (l) lv_obj_set_style_text_color(l, (i == idx) ? COL_BG : COL_TEXT, 0);
+        }
+    }
+}
+
+static void on_jog_click(lv_event_t *e)
+{
+    int code = (int)(intptr_t)lv_event_get_user_data(e);
+    switch (code) {
+        case 1: bambu_mqtt_jog('Y', +s_jog_step_mm); break;
+        case 2: bambu_mqtt_jog('Y', -s_jog_step_mm); break;
+        case 3: bambu_mqtt_jog('X', -s_jog_step_mm); break;
+        case 4: bambu_mqtt_jog('X', +s_jog_step_mm); break;
+        case 5: bambu_mqtt_jog('Z', +s_jog_step_mm); break;
+        case 6: bambu_mqtt_jog('Z', -s_jog_step_mm); break;
+        case 7: bambu_mqtt_home_all();               break;
+        case 8: bambu_mqtt_extrude(+10.0f);          break;
+        case 9: bambu_mqtt_extrude(-10.0f);          break;
+        default: break;
+    }
+}
+
+static void on_temp_nudge(lv_event_t *e)
+{
+    int code = (int)(intptr_t)lv_event_get_user_data(e);
+    /* code: 100+delta = nozzle, 200+delta = bed, 1000 = nozzle off, 2000 = bed off */
+    if (code == 1000) {
+        s_target_nozzle_cache = 0;
+        bambu_mqtt_set_nozzle_temp(0);
+    } else if (code == 2000) {
+        s_target_bed_cache = 0;
+        bambu_mqtt_set_bed_temp(0);
+    } else if (code >= 100 && code < 200) {
+        int delta = code - 150;
+        s_target_nozzle_cache += delta;
+        if (s_target_nozzle_cache < 0) s_target_nozzle_cache = 0;
+        if (s_target_nozzle_cache > 300) s_target_nozzle_cache = 300;
+        bambu_mqtt_set_nozzle_temp(s_target_nozzle_cache);
+    } else if (code >= 200 && code < 300) {
+        int delta = code - 250;
+        s_target_bed_cache += delta;
+        if (s_target_bed_cache < 0) s_target_bed_cache = 0;
+        if (s_target_bed_cache > 120) s_target_bed_cache = 120;
+        bambu_mqtt_set_bed_temp(s_target_bed_cache);
+    }
+}
+
+static void on_fan_slider_event(lv_event_t *e)
+{
+    if (s_syncing_ui) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    int fan_id = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_t *sl = lv_event_get_target(e);
+    int val = (int)lv_slider_get_value(sl);
+
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d%%", val);
+    if (fan_id == 1 && s_lbl_fan_part) lv_label_set_text(s_lbl_fan_part, buf);
+    if (fan_id == 2 && s_lbl_fan_aux)  lv_label_set_text(s_lbl_fan_aux, buf);
+    if (fan_id == 3 && s_lbl_fan_ch)   lv_label_set_text(s_lbl_fan_ch, buf);
+
+    if (code == LV_EVENT_RELEASED) {
+        bambu_mqtt_set_fan(fan_id, val);
+    }
+}
+
+/* ---------------- AMS Callbacks ---------------- */
+static void on_ams_load_click(lv_event_t *e)
+{
+    int slot = (int)(intptr_t)lv_event_get_user_data(e);
+    bambu_telemetry_t tel;
+    bambu_mqtt_get_telemetry(&tel);
+    int temp = 220;
+    if (slot == 254) {
+        if (tel.vt_tray.temp_max >= 180) temp = tel.vt_tray.temp_max;
+    } else if (slot >= 0 && slot < 4 && tel.ams[0].trays[slot].temp_max >= 180) {
+        temp = tel.ams[0].trays[slot].temp_max;
+    }
+    bambu_mqtt_ams_load(slot, temp);
+}
+
+static void on_ams_unload_click(lv_event_t *e)
+{
+    (void)e;
+    bambu_mqtt_ams_unload();
+}
+
+/* ---------------- Filament Type & Color Popup ---------------- */
+static const char *s_fil_materials[8] = {
+    "PLA", "PETG", "ABS", "ASA", "TPU", "PA-CF", "PC", "PVA"
+};
+static const uint32_t s_fil_colors[12] = {
+    0xFFFFFF, 0x161616, 0x8E9089, 0xC12E1F,
+    0xFF6A13, 0xF4EE2A, 0x00AE42, 0x00B1B7,
+    0x0A2989, 0x5E43B7, 0xF55A74, 0x7D4E2D
+};
+
+static void close_filament_modal(void)
+{
+    if (s_fmodal) {
+        lv_obj_del(s_fmodal);
+        s_fmodal = NULL;
+    }
+}
+
+static void update_filament_modal_highlights(void)
+{
+    for (int i = 0; i < 8; i++) {
+        if (!s_fil_mat_btns[i]) continue;
+        bool sel = (i == s_fil_mat_idx);
+        lv_obj_set_style_bg_color(s_fil_mat_btns[i], sel ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_fil_mat_btns[i], 0);
+        if (l) lv_obj_set_style_text_color(l, sel ? COL_BG : COL_TEXT, 0);
+    }
+    for (int i = 0; i < 12; i++) {
+        if (!s_fil_col_btns[i]) continue;
+        bool sel = (i == s_fil_col_idx);
+        lv_obj_set_style_border_color(s_fil_col_btns[i], sel ? COL_ACCENT : COL_BORDER, 0);
+        lv_obj_set_style_border_width(s_fil_col_btns[i], sel ? 4 : 2, 0);
+    }
+}
+
+static void on_fil_mat_click(lv_event_t *e)
+{
+    s_fil_mat_idx = (int)(intptr_t)lv_event_get_user_data(e);
+    update_filament_modal_highlights();
+}
+
+static void on_fil_col_click(lv_event_t *e)
+{
+    s_fil_col_idx = (int)(intptr_t)lv_event_get_user_data(e);
+    update_filament_modal_highlights();
+}
+
+static void on_fil_cancel(lv_event_t *e)
+{
+    (void)e;
+    close_filament_modal();
+}
+
+static void on_fil_apply(lv_event_t *e)
+{
+    (void)e;
+    bambu_mqtt_ams_set_filament(s_fil_ams_id, s_fil_tray_id,
+                                s_fil_materials[s_fil_mat_idx],
+                                s_fil_colors[s_fil_col_idx]);
+    close_filament_modal();
+}
+
+static void open_filament_modal(int ams_id, int tray_id)
+{
+    close_filament_modal();
+    s_fil_ams_id  = ams_id;
+    s_fil_tray_id = tray_id;
+    s_fil_mat_idx = 0;
+    s_fil_col_idx = 0;
+
+    bambu_telemetry_t tel;
+    bambu_mqtt_get_telemetry(&tel);
+    const bambu_ams_tray_t *tr = (tray_id == 254) ? &tel.vt_tray
+                                : (tray_id >= 0 && tray_id < 4 ? &tel.ams[0].trays[tray_id] : NULL);
+    if (tr && tr->present) {
+        for (int i = 0; i < 8; i++) {
+            if (strcmp(tr->material, s_fil_materials[i]) == 0) {
+                s_fil_mat_idx = i;
+                break;
+            }
+        }
+        for (int i = 0; i < 12; i++) {
+            if ((tr->color_rgb & 0xFFFFFF) == s_fil_colors[i]) {
+                s_fil_col_idx = i;
+                break;
+            }
+        }
+    }
+
+    s_fmodal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_fmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_fmodal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_fmodal, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_fmodal, 0, 0);
+    lv_obj_set_style_pad_all(s_fmodal, 0, 0);
+
+    lv_obj_t *box = lv_obj_create(s_fmodal);
+    lv_obj_set_size(box, 540, 344);
+    lv_obj_center(box);
+    lv_obj_set_style_bg_color(box, COL_SURFACE, 0);
+    lv_obj_set_style_border_color(box, COL_ACCENT, 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_set_style_pad_all(box, 16, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    char hdr[48];
+    if (tray_id == 254) snprintf(hdr, sizeof(hdr), "External Spool — Type & Color");
+    else                snprintf(hdr, sizeof(hdr), "AMS Slot A%d — Type & Color", tray_id + 1);
+    lv_obj_t *lbl = lv_label_create(box);
+    lv_label_set_text(lbl, hdr);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(lbl, COL_TEXT, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    /* Material Grid (2 rows x 4 cols) */
+    for (int i = 0; i < 8; i++) {
+        int r = i / 4, c = i % 4;
+        s_fil_mat_btns[i] = create_btn(box, s_fil_materials[i], 116, 38,
+                                       COL_SURFACE_ALT, COL_TEXT,
+                                       on_fil_mat_click, (void *)(intptr_t)i);
+        lv_obj_align(s_fil_mat_btns[i], LV_ALIGN_TOP_LEFT, c * 126, 38 + r * 46);
+    }
+
+    /* Color Swatches (2 rows x 6 cols) */
+    for (int i = 0; i < 12; i++) {
+        int r = i / 6, c = i % 6;
+        lv_obj_t *sw = lv_btn_create(box);
+        lv_obj_set_size(sw, 66, 44);
+        lv_obj_set_style_radius(sw, 8, 0);
+        lv_obj_set_style_bg_color(sw, lv_color_hex(s_fil_colors[i]), 0);
+        lv_obj_set_style_shadow_width(sw, 0, 0);
+        lv_obj_align(sw, LV_ALIGN_TOP_LEFT, c * 84 + 4, 144 + r * 54);
+        lv_obj_add_event_cb(sw, on_fil_col_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_fil_col_btns[i] = sw;
+    }
+
+    lv_obj_t *bc = create_btn(box, "Cancel", 120, 42, COL_SURFACE_ALT, COL_TEXT, on_fil_cancel, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *ba = create_btn(box, "Apply", 150, 42, COL_ACCENT, COL_BG, on_fil_apply, NULL);
+    lv_obj_align(ba, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    update_filament_modal_highlights();
+}
+
+static void on_ams_slot_card_click(lv_event_t *e)
+{
+    int tray_id = (int)(intptr_t)lv_event_get_user_data(e);
+    open_filament_modal(tray_id == 254 ? 255 : 0, tray_id);
+}
+
+/* ---------------- Notification Detail Popup ---------------- */
+static void close_notif_modal(void)
+{
+    if (s_nmodal) {
+        lv_obj_del(s_nmodal);
+        s_nmodal = NULL;
+    }
+}
+
+static void on_notif_close(lv_event_t *e)
+{
+    (void)e;
+    close_notif_modal();
+}
+
+static void on_notif_clear(lv_event_t *e)
+{
+    (void)e;
+    bambu_mqtt_clear_error();
+    close_notif_modal();
+}
+
+/* ---------------- Bambuddy Config Modal ---------------- */
+static void close_buddy_modal(void)
+{
+    if (s_bmodal) {
+        lv_obj_del(s_bmodal);
+        s_bmodal = NULL;
+        s_ta_bhost = s_ta_bkey = s_bkb = NULL;
+    }
+}
+
+static void on_bta_focus(lv_event_t *e)
+{
+    if (s_bkb) lv_keyboard_set_textarea(s_bkb, lv_event_get_target(e));
+}
+
+static void on_buddy_save(lv_event_t *e)
+{
+    (void)e;
+    if (s_ta_bhost && s_ta_bkey) {
+        bambuddy_client_set_config(lv_textarea_get_text(s_ta_bhost),
+                                   lv_textarea_get_text(s_ta_bkey));
+    }
+    close_buddy_modal();
+}
+
+static void on_buddy_cancel(lv_event_t *e)
+{
+    (void)e;
+    close_buddy_modal();
+}
+
+static void on_buddy_refresh_click(lv_event_t *e)
+{
+    (void)e;
+    bambuddy_client_refresh();
+}
+
+static void on_buddy_cog_click(lv_event_t *e)
+{
+    (void)e;
+    close_buddy_modal();
+
+    bambuddy_cfg_t cfg = {0};
+    bambuddy_client_get_config(&cfg);
+
+    s_bmodal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_bmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_bmodal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_bmodal, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_bmodal, 0, 0);
+    lv_obj_set_style_pad_all(s_bmodal, 0, 0);
+
+    lv_obj_t *box = lv_obj_create(s_bmodal);
+    lv_obj_set_size(box, 740, 218);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 8);
+    lv_obj_set_style_bg_color(box, COL_SURFACE, 0);
+    lv_obj_set_style_border_color(box, COL_ACCENT, 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_radius(box, 10, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *lbl = lv_label_create(box);
+    lv_label_set_text(lbl, "Bambuddy Configuration");
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(lbl, COL_ACCENT, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_ta_bhost = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_bhost, true);
+    lv_textarea_set_placeholder_text(s_ta_bhost, "Bambuddy IP / Host (e.g. 192.168.1.50:8000)");
+    lv_textarea_set_text(s_ta_bhost, cfg.host);
+    lv_obj_set_size(s_ta_bhost, 710, 38);
+    lv_obj_align(s_ta_bhost, LV_ALIGN_TOP_LEFT, 0, 28);
+    lv_obj_add_event_cb(s_ta_bhost, on_bta_focus, LV_EVENT_FOCUSED, NULL);
+
+    s_ta_bkey = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_bkey, true);
+    lv_textarea_set_placeholder_text(s_ta_bkey, "Bambuddy API Key (X-API-Key, e.g. bb_...)");
+    lv_textarea_set_text(s_ta_bkey, cfg.api_key);
+    lv_obj_set_size(s_ta_bkey, 710, 38);
+    lv_obj_align(s_ta_bkey, LV_ALIGN_TOP_LEFT, 0, 74);
+    lv_obj_add_event_cb(s_ta_bkey, on_bta_focus, LV_EVENT_FOCUSED, NULL);
+
+    lv_obj_t *note = lv_label_create(box);
+    lv_label_set_text(note, "Note: It is much easier to configure the IP and API key via the Web UI.");
+    lv_obj_set_style_text_font(note, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(note, COL_AMBER, 0);
+    lv_obj_align(note, LV_ALIGN_TOP_LEFT, 2, 118);
+
+    lv_obj_t *bc = create_btn(box, "Cancel", 120, 38, COL_SURFACE_ALT, COL_TEXT, on_buddy_cancel, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *bs = create_btn(box, "Save", 140, 38, COL_ACCENT, COL_BG, on_buddy_save, NULL);
+    lv_obj_align(bs, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    s_bkb = lv_keyboard_create(s_bmodal);
+    lv_obj_set_size(s_bkb, PANDA_LCD_H_RES - 16, 240);
+    lv_obj_align(s_bkb, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_keyboard_set_textarea(s_bkb, cfg.host[0] ? s_ta_bkey : s_ta_bhost);
+}
+
+static void on_top_notif_click(lv_event_t *e)
+{
+    (void)e;
+    bambu_telemetry_t tel;
+    bambu_mqtt_get_telemetry(&tel);
+    if (tel.notif_level <= 0 || tel.notification[0] == '\0') {
+        return;
+    }
+
+    close_notif_modal();
+    s_nmodal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_nmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_nmodal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_nmodal, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_nmodal, 0, 0);
+    lv_obj_set_style_pad_all(s_nmodal, 0, 0);
+
+    lv_obj_t *box = lv_obj_create(s_nmodal);
+    lv_obj_set_size(box, 540, 260);
+    lv_obj_center(box);
+    lv_obj_set_style_bg_color(box, COL_SURFACE, 0);
+    lv_obj_set_style_border_color(box, tel.notif_level >= 2 ? COL_RED : COL_BLUE, 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_set_style_pad_all(box, 18, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *l_title = lv_label_create(box);
+    lv_label_set_text(l_title, tel.notif_level >= 2 ? LV_SYMBOL_WARNING "  Printer Alert" : LV_SYMBOL_BELL "  Printer Notification");
+    lv_obj_set_style_text_font(l_title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(l_title, tel.notif_level >= 2 ? COL_RED : COL_BLUE, 0);
+    lv_obj_align(l_title, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    lv_obj_t *l_code = lv_label_create(box);
+    lv_label_set_text(l_code, tel.notif_code[0] ? tel.notif_code : tel.notification);
+    lv_obj_set_style_text_font(l_code, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(l_code, COL_AMBER, 0);
+    lv_obj_align(l_code, LV_ALIGN_TOP_LEFT, 0, 38);
+
+    lv_obj_t *l_body = lv_label_create(box);
+    lv_label_set_text(l_body, tel.notif_detail[0] ? tel.notif_detail : tel.notification);
+    lv_obj_set_style_text_font(l_body, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(l_body, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(l_body, 6, 0);
+    lv_obj_set_width(l_body, 500);
+    lv_label_set_long_mode(l_body, LV_LABEL_LONG_WRAP);
+    lv_obj_align(l_body, LV_ALIGN_TOP_LEFT, 0, 74);
+
+    lv_obj_t *bcl = create_btn(box, "Clear Error", 140, 40, COL_RED, COL_TEXT, on_notif_clear, NULL);
+    lv_obj_align(bcl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    lv_obj_t *bc = create_btn(box, "Close", 120, 40, COL_SURFACE_ALT, COL_TEXT, on_notif_close, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+}
+
+/* ---------------- Printer Edit Modal ---------------- */
+static void close_printer_modal(void)
+{
+    if (s_pmodal) {
+        lv_obj_del(s_pmodal);
+        s_pmodal = NULL;
+        s_ta_pname = s_ta_pip = s_ta_pserial = s_ta_pcode = s_pkb = NULL;
+    }
+}
+
+static void on_ta_focus(lv_event_t *e)
+{
+    if (s_pkb) {
+        lv_keyboard_set_textarea(s_pkb, lv_event_get_target(e));
+    }
+}
+
+static void on_pmodal_save(lv_event_t *e)
+{
+    (void)e;
+    bambu_printer_cfg_t cfg = {0};
+    strncpy(cfg.name,        lv_textarea_get_text(s_ta_pname),   sizeof(cfg.name) - 1);
+    strncpy(cfg.ip,          lv_textarea_get_text(s_ta_pip),     sizeof(cfg.ip) - 1);
+    strncpy(cfg.serial,      lv_textarea_get_text(s_ta_pserial), sizeof(cfg.serial) - 1);
+    strncpy(cfg.access_code, lv_textarea_get_text(s_ta_pcode),   sizeof(cfg.access_code) - 1);
+
+    if (cfg.ip[0] != '\0' && cfg.serial[0] != '\0') {
+        bambu_store_set(s_edit_slot, &cfg);
+        bambu_store_set_active_index(s_edit_slot);
+        bambu_printer_cfg_t saved = {0};
+        bambu_store_get(s_edit_slot, &saved);
+        bambu_mqtt_connect(&saved);
+        refresh_saved_printers_list();
+    }
+    close_printer_modal();
+}
+
+static void on_pmodal_cancel(lv_event_t *e)
+{
+    (void)e;
+    close_printer_modal();
+}
+
+static void open_printer_modal(size_t slot, const bambu_printer_cfg_t *prefill)
+{
+    close_printer_modal();
+    s_edit_slot = slot;
+
+    s_pmodal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_pmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_pmodal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_pmodal, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_pmodal, 0, 0);
+    lv_obj_set_style_pad_all(s_pmodal, 0, 0);
+
+    lv_obj_t *box = lv_obj_create(s_pmodal);
+    lv_obj_set_size(box, 760, 214);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 8);
+    lv_obj_set_style_bg_color(box, COL_SURFACE, 0);
+    lv_obj_set_style_border_color(box, COL_ACCENT, 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_radius(box, 10, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    char hdr[48];
+    snprintf(hdr, sizeof(hdr), "Configure Bambu Printer (Slot %u)", (unsigned)(slot + 1));
+    lv_obj_t *lbl = lv_label_create(box);
+    lv_label_set_text(lbl, hdr);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(lbl, COL_ACCENT, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_ta_pname = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_pname, true);
+    lv_textarea_set_placeholder_text(s_ta_pname, "Name (e.g. P1S)");
+    lv_obj_set_size(s_ta_pname, 350, 38);
+    lv_obj_align(s_ta_pname, LV_ALIGN_TOP_LEFT, 0, 30);
+    lv_obj_add_event_cb(s_ta_pname, on_ta_focus, LV_EVENT_FOCUSED, NULL);
+
+    s_ta_pip = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_pip, true);
+    lv_textarea_set_placeholder_text(s_ta_pip, "IP (e.g. 192.168.1.50)");
+    lv_obj_set_size(s_ta_pip, 350, 38);
+    lv_obj_align(s_ta_pip, LV_ALIGN_TOP_RIGHT, 0, 30);
+    lv_obj_add_event_cb(s_ta_pip, on_ta_focus, LV_EVENT_FOCUSED, NULL);
+
+    s_ta_pserial = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_pserial, true);
+    lv_textarea_set_placeholder_text(s_ta_pserial, "Serial Number (15 chars)");
+    lv_obj_set_size(s_ta_pserial, 350, 38);
+    lv_obj_align(s_ta_pserial, LV_ALIGN_TOP_LEFT, 0, 78);
+    lv_obj_add_event_cb(s_ta_pserial, on_ta_focus, LV_EVENT_FOCUSED, NULL);
+
+    s_ta_pcode = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_pcode, true);
+    lv_textarea_set_placeholder_text(s_ta_pcode, "LAN Access Code (8 chars)");
+    lv_obj_set_size(s_ta_pcode, 350, 38);
+    lv_obj_align(s_ta_pcode, LV_ALIGN_TOP_RIGHT, 0, 78);
+    lv_obj_add_event_cb(s_ta_pcode, on_ta_focus, LV_EVENT_FOCUSED, NULL);
+
+    if (prefill) {
+        lv_textarea_set_text(s_ta_pname, prefill->name);
+        lv_textarea_set_text(s_ta_pip, prefill->ip);
+        lv_textarea_set_text(s_ta_pserial, prefill->serial);
+        lv_textarea_set_text(s_ta_pcode, prefill->access_code);
+    }
+
+    lv_obj_t *bc = create_btn(box, "Cancel", 120, 38, COL_SURFACE_ALT, COL_TEXT, on_pmodal_cancel, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    lv_obj_t *bs = create_btn(box, "Save & Connect", 160, 38, COL_ACCENT, COL_BG, on_pmodal_save, NULL);
+    lv_obj_align(bs, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    s_pkb = lv_keyboard_create(s_pmodal);
+    lv_obj_set_size(s_pkb, PANDA_LCD_H_RES - 16, 244);
+    lv_obj_align(s_pkb, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_keyboard_set_textarea(s_pkb, prefill && prefill->ip[0] ? s_ta_pcode : s_ta_pip);
+}
+
+static void on_saved_printer_click(lv_event_t *e)
+{
+    size_t slot = (size_t)(uintptr_t)lv_event_get_user_data(e);
+    bambu_printer_cfg_t cfg = {0};
+    if (bambu_store_get(slot, &cfg) && cfg.configured) {
+        bambu_store_set_active_index(slot);
+        bambu_mqtt_connect(&cfg);
+        refresh_saved_printers_list();
+    } else {
+        open_printer_modal(slot, NULL);
+    }
+}
+
+static void on_edit_printer_click(lv_event_t *e)
+{
+    size_t slot = (size_t)(uintptr_t)lv_event_get_user_data(e);
+    bambu_printer_cfg_t cfg = {0};
+    bambu_store_get(slot, &cfg);
+    open_printer_modal(slot, &cfg);
+}
+
+static void on_del_printer_confirm_cb(lv_event_t *e)
+{
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    const char *txt = lv_msgbox_get_active_btn_text(mbox);
+    if (txt && strcmp(txt, "Delete") == 0) {
+        bambu_store_clear(s_delete_slot);
+        if (s_delete_slot == bambu_store_get_active_index()) {
+            bambu_mqtt_disconnect();
+        }
+        refresh_saved_printers_list();
+    }
+    lv_msgbox_close(mbox);
+}
+
+static void on_del_printer_click(lv_event_t *e)
+{
+    s_delete_slot = (size_t)(uintptr_t)lv_event_get_user_data(e);
+    static const char *btns[] = { "Cancel", "Delete", "" };
+    lv_obj_t *mbox = lv_msgbox_create(NULL, "Delete Printer?", "Remove this saved printer slot?", btns, false);
+    lv_obj_center(mbox);
+    lv_obj_add_event_cb(mbox, on_del_printer_confirm_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void on_disc_printer_click(lv_event_t *e)
+{
+    size_t idx = (size_t)(uintptr_t)lv_event_get_user_data(e);
+    bambu_discovered_t list[BAMBU_MAX_DISCOVERED];
+    size_t n = bambu_discovery_get(list, BAMBU_MAX_DISCOVERED);
+    if (idx >= n) return;
+
+    /* Pick first free slot, or active slot */
+    size_t target_slot = bambu_store_get_active_index();
+    for (size_t i = 0; i < BAMBU_MAX_PRINTERS; i++) {
+        bambu_printer_cfg_t tmp = {0};
+        if (!bambu_store_get(i, &tmp)) {
+            target_slot = i;
+            break;
+        }
+    }
+
+    bambu_printer_cfg_t pre = {0};
+    strncpy(pre.name, list[idx].name, sizeof(pre.name) - 1);
+    strncpy(pre.ip, list[idx].ip, sizeof(pre.ip) - 1);
+    strncpy(pre.serial, list[idx].serial, sizeof(pre.serial) - 1);
+    open_printer_modal(target_slot, &pre);
+}
+
+static void refresh_saved_printers_list(void)
+{
+    if (!s_saved_list) return;
+    lv_obj_clean(s_saved_list);
+
+    size_t active = bambu_store_get_active_index();
+    for (size_t i = 0; i < BAMBU_MAX_PRINTERS; i++) {
+        bambu_printer_cfg_t cfg = {0};
+        bool ok = bambu_store_get(i, &cfg);
+
+        lv_obj_t *row = lv_obj_create(s_saved_list);
+        lv_obj_set_size(row, 310, 62);
+        lv_obj_set_style_bg_color(row, (ok && i == active) ? COL_SURFACE_ALT : COL_BG, 0);
+        lv_obj_set_style_border_color(row, (ok && i == active) ? COL_ACCENT : COL_BORDER, 0);
+        lv_obj_set_style_border_width(row, (ok && i == active) ? 2 : 1, 0);
+        lv_obj_set_style_radius(row, 8, 0);
+        lv_obj_set_style_pad_all(row, 8, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(row, on_saved_printer_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+
+        char tbuf[72];
+        if (ok) {
+            snprintf(tbuf, sizeof(tbuf), "%s%s\n%s", (i == active) ? "* " : "", cfg.name, cfg.ip);
+        } else {
+            snprintf(tbuf, sizeof(tbuf), "Slot %u (Empty)\nTap to add", (unsigned)(i + 1));
+        }
+        lv_obj_t *lbl = lv_label_create(row);
+        lv_label_set_text(lbl, tbuf);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(lbl, ok ? COL_TEXT : COL_MUTED, 0);
+        lv_obj_set_width(lbl, ok ? 186 : 230);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 0, 0);
+
+        lv_obj_t *be = create_btn(row, "Edit", 52, 34, COL_SURFACE_ALT, COL_TEXT,
+                                  on_edit_printer_click, (void *)(uintptr_t)i);
+        lv_obj_align(be, LV_ALIGN_RIGHT_MID, ok ? -44 : 0, 0);
+
+        if (ok) {
+            lv_obj_t *bd = create_btn(row, LV_SYMBOL_TRASH, 38, 34, COL_RED, COL_TEXT,
+                                      on_del_printer_click, (void *)(uintptr_t)i);
+            lv_obj_align(bd, LV_ALIGN_RIGHT_MID, 0, 0);
+        }
+    }
+}
+
+static void refresh_discovered_list(void)
+{
+    if (!s_disc_list) return;
+    bambu_discovered_t list[BAMBU_MAX_DISCOVERED];
+    size_t n = bambu_discovery_get(list, BAMBU_MAX_DISCOVERED);
+    if (n == s_last_disc_count) return;
+    s_last_disc_count = n;
+
+    lv_obj_clean(s_disc_list);
+    if (n == 0) {
+        lv_list_add_text(s_disc_list, "Listening for Bambu LAN SSDP broadcasts (UDP 2021)...");
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        char row[128];
+        snprintf(row, sizeof(row), "%s (%s)\n%s | %s",
+                 list[i].name, list[i].model[0] ? list[i].model : "Bambu",
+                 list[i].ip, list[i].serial);
+        lv_obj_t *btn = lv_list_add_btn(s_disc_list, LV_SYMBOL_PLUS, row);
+        lv_obj_set_style_bg_color(btn, COL_SURFACE_ALT, 0);
+        lv_obj_set_style_text_color(btn, COL_TEXT, 0);
+        lv_obj_add_event_cb(btn, on_disc_printer_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+    }
+}
+
+/* ---------------- Settings & Wi-Fi Callbacks ---------------- */
 static void apply_brightness(uint8_t pct, bool save_nvs)
 {
     if (pct < 5) pct = 5;
     if (pct > 100) pct = 100;
     backlight_set_percent(pct, save_nvs);
 
-    char buf[16];
+    char buf[12];
     snprintf(buf, sizeof(buf), "%u%%", pct);
-    if (s_slider_quick_bl) lv_slider_set_value(s_slider_quick_bl, pct, LV_ANIM_OFF);
-    if (s_lbl_quick_bl)    lv_label_set_text(s_lbl_quick_bl, buf);
-    if (s_slider_disp_bl)  lv_slider_set_value(s_slider_disp_bl, pct, LV_ANIM_OFF);
-    if (s_lbl_disp_bl)     lv_label_set_text(s_lbl_disp_bl, buf);
+    if (s_slider_bl) lv_slider_set_value(s_slider_bl, pct, LV_ANIM_OFF);
+    if (s_lbl_bl)    lv_label_set_text(s_lbl_bl, buf);
 }
 
 static void on_bl_slider_event(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    lv_obj_t *slider = lv_event_get_target(e);
-    int32_t val = lv_slider_get_value(slider);
-    if (code == LV_EVENT_VALUE_CHANGED) {
-        apply_brightness((uint8_t)val, false);
-    } else if (code == LV_EVENT_RELEASED) {
-        apply_brightness((uint8_t)val, true);
+    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_RELEASED) {
+        return;
+    }
+    int32_t val = lv_slider_get_value(lv_event_get_target(e));
+    if (val < 5) val = 5;
+    if (val > 100) val = 100;
+    backlight_set_percent((uint8_t)val, true);
+    if (s_lbl_bl) {
+        char buf[12];
+        snprintf(buf, sizeof(buf), "%ld%%", (long)val);
+        lv_label_set_text(s_lbl_bl, buf);
     }
 }
 
-static void on_bl_preset_click(lv_event_t *e)
-{
-    uintptr_t pct = (uintptr_t)lv_event_get_user_data(e);
-    apply_brightness((uint8_t)pct, true);
-}
-
-/* ---------------- I2C1 Scan Button ---------------- */
-static void on_i2c_scan_click(lv_event_t *e)
-{
-    (void)e;
-    uint8_t addrs[16] = {0};
-    size_t count = sensor_i2c_scan(addrs, 16);
-
-    char buf[128];
-    if (count == 0) {
-        snprintf(buf, sizeof(buf), "I2C1 scan: no devices found");
-    } else {
-        int pos = snprintf(buf, sizeof(buf), "I2C1 (%u):", (unsigned)count);
-        for (size_t i = 0; i < count && pos < (int)sizeof(buf) - 6; i++) {
-            pos += snprintf(buf + pos, sizeof(buf) - pos, " 0x%02X", addrs[i]);
-        }
-    }
-    if (s_lbl_i2c_scan) {
-        lv_label_set_text(s_lbl_i2c_scan, buf);
-    }
-}
-
-/* ---------------- Touch Test Pad ---------------- */
-static void on_touch_pad_event(lv_event_t *e)
-{
-    lv_obj_t *pad = lv_event_get_target(e);
-    lv_indev_t *indev = lv_indev_get_act();
-    if (!indev) return;
-
-    lv_point_t pt;
-    lv_indev_get_point(indev, &pt);
-
-    lv_area_t area;
-    lv_obj_get_coords(pad, &area);
-    lv_coord_t rel_x = pt.x - area.x1;
-    lv_coord_t rel_y = pt.y - area.y1;
-
-    if (rel_x < 0) rel_x = 0;
-    if (rel_y < 0) rel_y = 0;
-    if (rel_x > lv_obj_get_width(pad) - 16)  rel_x = lv_obj_get_width(pad) - 16;
-    if (rel_y > lv_obj_get_height(pad) - 16) rel_y = lv_obj_get_height(pad) - 16;
-
-    if (s_touch_dot) {
-        lv_obj_clear_flag(s_touch_dot, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(s_touch_dot, rel_x, rel_y);
-    }
-    if (s_lbl_touch_pad) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "Screen (%d, %d)  |  Pad (%d, %d)",
-                 (int)pt.x, (int)pt.y, (int)rel_x, (int)rel_y);
-        lv_label_set_text(s_lbl_touch_pad, buf);
-    }
-}
-
-/* ---------------- Wi-Fi Modal & Actions ---------------- */
 static void close_wifi_modal(void)
 {
     if (s_wifi_modal) {
@@ -188,37 +1015,32 @@ static void close_wifi_modal(void)
     }
 }
 
+static void on_wifi_modal_connect(lv_event_t *e)
+{
+    (void)e;
+    if (s_ta_wifi_pass && s_selected_ssid[0]) {
+        wifi_manager_connect(s_selected_ssid, lv_textarea_get_text(s_ta_wifi_pass));
+    }
+    close_wifi_modal();
+}
+
 static void on_wifi_modal_cancel(lv_event_t *e)
 {
     (void)e;
     close_wifi_modal();
 }
 
-static void on_wifi_modal_connect(lv_event_t *e)
-{
-    (void)e;
-    if (s_ta_wifi_pass && s_selected_ssid[0] != '\0') {
-        const char *pass = lv_textarea_get_text(s_ta_wifi_pass);
-        wifi_manager_connect(s_selected_ssid, pass);
-    }
-    close_wifi_modal();
-}
-
 static void on_wifi_kb_event(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_READY) {
-        on_wifi_modal_connect(e);
-    } else if (code == LV_EVENT_CANCEL) {
-        close_wifi_modal();
-    }
+    if (code == LV_EVENT_READY) on_wifi_modal_connect(e);
+    else if (code == LV_EVENT_CANCEL) close_wifi_modal();
 }
 
-static void open_wifi_connect_modal(const char *ssid)
+static void open_wifi_modal(const char *ssid)
 {
     close_wifi_modal();
     strncpy(s_selected_ssid, ssid, sizeof(s_selected_ssid) - 1);
-    s_selected_ssid[sizeof(s_selected_ssid) - 1] = '\0';
 
     s_wifi_modal = lv_obj_create(lv_layer_top());
     lv_obj_set_size(s_wifi_modal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
@@ -228,7 +1050,7 @@ static void open_wifi_connect_modal(const char *ssid)
     lv_obj_set_style_pad_all(s_wifi_modal, 0, 0);
 
     lv_obj_t *box = lv_obj_create(s_wifi_modal);
-    lv_obj_set_size(box, 540, 175);
+    lv_obj_set_size(box, 520, 170);
     lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 20);
     lv_obj_set_style_bg_color(box, COL_SURFACE, 0);
     lv_obj_set_style_border_color(box, COL_ACCENT, 0);
@@ -237,52 +1059,37 @@ static void open_wifi_connect_modal(const char *ssid)
     lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
 
     char title[64];
-    snprintf(title, sizeof(title), "Connect to: %s", s_selected_ssid);
+    snprintf(title, sizeof(title), "Wi-Fi: %s", s_selected_ssid);
     lv_obj_t *lbl = lv_label_create(box);
     lv_label_set_text(lbl, title);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(lbl, COL_TEXT, 0);
     lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
 
     s_ta_wifi_pass = lv_textarea_create(box);
     lv_textarea_set_one_line(s_ta_wifi_pass, true);
     lv_textarea_set_password_mode(s_ta_wifi_pass, true);
-    lv_textarea_set_placeholder_text(s_ta_wifi_pass, "Enter Wi-Fi password...");
-    lv_obj_set_size(s_ta_wifi_pass, 500, 44);
-    lv_obj_align(s_ta_wifi_pass, LV_ALIGN_TOP_LEFT, 0, 38);
+    lv_textarea_set_placeholder_text(s_ta_wifi_pass, "Password...");
+    lv_obj_set_size(s_ta_wifi_pass, 480, 42);
+    lv_obj_align(s_ta_wifi_pass, LV_ALIGN_TOP_LEFT, 0, 34);
 
-    lv_obj_t *btn_cancel = lv_btn_create(box);
-    lv_obj_set_size(btn_cancel, 120, 40);
-    lv_obj_align(btn_cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(btn_cancel, COL_SURFACE_ALT, 0);
-    lv_obj_add_event_cb(btn_cancel, on_wifi_modal_cancel, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lc = lv_label_create(btn_cancel);
-    lv_label_set_text(lc, "Cancel");
-    lv_obj_center(lc);
+    lv_obj_t *bc = create_btn(box, "Cancel", 110, 38, COL_SURFACE_ALT, COL_TEXT, on_wifi_modal_cancel, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
-    lv_obj_t *btn_ok = lv_btn_create(box);
-    lv_obj_set_size(btn_ok, 140, 40);
-    lv_obj_align(btn_ok, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_set_style_bg_color(btn_ok, COL_ACCENT, 0);
-    lv_obj_add_event_cb(btn_ok, on_wifi_modal_connect, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lo = lv_label_create(btn_ok);
-    lv_label_set_text(lo, "Connect");
-    lv_obj_set_style_text_color(lo, COL_BG, 0);
-    lv_obj_center(lo);
+    lv_obj_t *bo = create_btn(box, "Connect", 130, 38, COL_ACCENT, COL_BG, on_wifi_modal_connect, NULL);
+    lv_obj_align(bo, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
     lv_obj_t *kb = lv_keyboard_create(s_wifi_modal);
-    lv_obj_set_size(kb, PANDA_LCD_H_RES - 20, 250);
-    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_set_size(kb, PANDA_LCD_H_RES - 16, 248);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, -6);
     lv_keyboard_set_textarea(kb, s_ta_wifi_pass);
     lv_obj_add_event_cb(kb, on_wifi_kb_event, LV_EVENT_ALL, NULL);
 }
 
-static void on_ap_item_click(lv_event_t *e)
+static void on_ap_click(lv_event_t *e)
 {
     const char *ssid = (const char *)lv_event_get_user_data(e);
-    if (ssid && ssid[0] != '\0') {
-        open_wifi_connect_modal(ssid);
-    }
+    if (ssid && ssid[0]) open_wifi_modal(ssid);
 }
 
 static void on_wifi_scan_click(lv_event_t *e)
@@ -290,465 +1097,1166 @@ static void on_wifi_scan_click(lv_event_t *e)
     (void)e;
     wifi_manager_start_scan();
     if (s_btn_wifi_scan) {
-        lv_obj_t *lbl = lv_obj_get_child(s_btn_wifi_scan, 0);
-        if (lbl) lv_label_set_text(lbl, "Scanning...");
+        lv_obj_t *l = lv_obj_get_child(s_btn_wifi_scan, 0);
+        if (l) lv_label_set_text(l, "Scanning...");
     }
 }
 
-static void on_wifi_disconnect_click(lv_event_t *e)
+static void on_switch_slot_click(lv_event_t *e)
 {
     (void)e;
-    wifi_manager_disconnect();
+    ota_server_switch_to_other_slot();
 }
 
 static void on_reboot_click(lv_event_t *e)
 {
     (void)e;
-    ESP_LOGW(TAG, "Reboot requested from UI");
     esp_restart();
 }
 
-/* ---------------- Rebuild Wi-Fi AP List ---------------- */
+static void on_buddy_toggle(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool en = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    bambuddy_client_set_enabled(en);
+    esp_restart();
+}
+
+static void on_tz_nudge(lv_event_t *e)
+{
+    int delta = (int)(intptr_t)lv_event_get_user_data(e);
+    wifi_manager_set_tz_offset(wifi_manager_get_tz_offset() + delta);
+    if (s_lbl_tz) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "UTC%+d", wifi_manager_get_tz_offset());
+        lv_label_set_text(s_lbl_tz, buf);
+    }
+}
+
 static void populate_wifi_list(const wifi_mgr_status_t *st)
 {
     if (!s_wifi_list) return;
     lv_obj_clean(s_wifi_list);
-
     if (st->ap_count == 0) {
-        lv_list_add_text(s_wifi_list, "No networks scanned yet. Tap 'Scan Networks'.");
+        lv_list_add_text(s_wifi_list, "Tap 'Scan' to find 2.4 GHz Wi-Fi networks.");
         return;
     }
-
-    static char s_ssid_cache[WIFI_MGR_MAX_APS][33];
+    static char s_ssids[WIFI_MGR_MAX_APS][33];
     for (size_t i = 0; i < st->ap_count; i++) {
-        strncpy(s_ssid_cache[i], st->aps[i].ssid, 32);
-        s_ssid_cache[i][32] = '\0';
-
-        char row[80];
-        const char *sec = (st->aps[i].authmode == WIFI_AUTH_OPEN) ? "Open" : "Secured";
-        snprintf(row, sizeof(row), "%s   [Ch %u | %d dBm | %s]",
-                 s_ssid_cache[i][0] ? s_ssid_cache[i] : "<Hidden>",
-                 st->aps[i].channel, st->aps[i].rssi, sec);
-
+        strncpy(s_ssids[i], st->aps[i].ssid, 32);
+        s_ssids[i][32] = '\0';
+        char row[64];
+        snprintf(row, sizeof(row), "%s (%d dBm)", s_ssids[i][0] ? s_ssids[i] : "<Hidden>", st->aps[i].rssi);
         lv_obj_t *btn = lv_list_add_btn(s_wifi_list, LV_SYMBOL_WIFI, row);
         lv_obj_set_style_bg_color(btn, COL_SURFACE_ALT, 0);
         lv_obj_set_style_text_color(btn, COL_TEXT, 0);
-        lv_obj_add_event_cb(btn, on_ap_item_click, LV_EVENT_CLICKED, s_ssid_cache[i]);
+        lv_obj_add_event_cb(btn, on_ap_click, LV_EVENT_CLICKED, s_ssids[i]);
     }
 }
 
 /* ---------------- Periodic UI Refresh (1 Hz) ---------------- */
-static void ui_refresh_timer_cb(lv_timer_t *timer)
+static void ui_refresh_cb(lv_timer_t *timer)
 {
     (void)timer;
-    char buf[192];
+    char buf[160];
 
-    /* Uptime */
-    uint64_t up_s = (uint64_t)(esp_timer_get_time() / 1000000ULL);
-    uint32_t hh = (uint32_t)(up_s / 3600ULL);
-    uint32_t mm = (uint32_t)((up_s % 3600ULL) / 60ULL);
-    uint32_t ss = (uint32_t)(up_s % 60ULL);
-    snprintf(buf, sizeof(buf), "%02lu:%02lu:%02lu", (unsigned long)hh, (unsigned long)mm, (unsigned long)ss);
-    lv_label_set_text(s_lbl_top_uptime, buf);
-
-    /* Memory */
-    size_t free_int   = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    size_t min_heap   = esp_get_minimum_free_heap_size();
-    snprintf(buf, sizeof(buf),
-             "Internal SRAM Free: %u KB\n"
-             "Octal PSRAM Free:   %u KB\n"
-             "Min Free Heap:      %u KB",
-             (unsigned)(free_int / 1024),
-             (unsigned)(free_psram / 1024),
-             (unsigned)(min_heap / 1024));
-    lv_label_set_text(s_lbl_mem_info, buf);
-
-    /* Panda Sense (AHT30) */
-    if (s_latest_env.valid) {
-        snprintf(buf, sizeof(buf), "%.1f C", s_latest_env.temperature_c);
-        lv_label_set_text(s_lbl_env_temp, buf);
-        snprintf(buf, sizeof(buf), "%.1f %%", s_latest_env.humidity_rh);
-        lv_label_set_text(s_lbl_env_hum, buf);
-        lv_label_set_text(s_lbl_env_status, "Panda Sense (AHT30 @ 0x38) OK");
-        lv_obj_set_style_text_color(s_lbl_env_status, COL_GREEN, 0);
-
-        snprintf(buf, sizeof(buf), "%.1f C | %.0f%% RH",
-                 s_latest_env.temperature_c, s_latest_env.humidity_rh);
-        lv_label_set_text(s_lbl_top_sensor, buf);
-    } else {
-        lv_label_set_text(s_lbl_env_temp, "--.- C");
-        lv_label_set_text(s_lbl_env_hum, "--.- %");
-        lv_label_set_text(s_lbl_env_status, "No AHT30 on I2C1 (GPIO3/4)");
-        lv_obj_set_style_text_color(s_lbl_env_status, COL_MUTED, 0);
-        lv_label_set_text(s_lbl_top_sensor, "Sense: N/A");
+    /* Network Date & Time (YYYY-MM-DD HH:MM via SNTP or browser sync) */
+    if (!wifi_manager_get_time_str(buf, sizeof(buf))) {
+        snprintf(buf, sizeof(buf), "Syncing time...");
     }
+    lv_label_set_text(s_lbl_top_clock, buf);
 
-    /* GT911 Touch diagnostics */
-    touch_gt911_info_t tinfo;
-    touch_gt911_get_info(&tinfo);
-    if (tinfo.detected) {
-        snprintf(buf, sizeof(buf),
-                 "GT911 @ 0x%02X (ID: %s, FW: 0x%04X)\n"
-                 "Last: (%u, %u)  |  Taps: %lu",
-                 tinfo.i2c_addr, tinfo.product_id, tinfo.fw_version,
-                 tinfo.last_x, tinfo.last_y, (unsigned long)tinfo.touch_count);
-    } else {
-        snprintf(buf, sizeof(buf), "GT911 not detected on I2C0 (GPIO1/2)");
-    }
-    lv_label_set_text(s_lbl_touch_info, buf);
+    /* Status bar compact CPU & Memory info */
+    size_t free_int_kb   = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
+    size_t free_psram_kb = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024;
+    snprintf(buf, sizeof(buf), "240M %uK/%.1fM",
+             (unsigned)free_int_kb, (float)free_psram_kb / 1024.0f);
+    lv_label_set_text(s_lbl_top_sys, buf);
 
-    /* Wi-Fi status */
+    /* Wi-Fi */
     wifi_mgr_status_t wst;
     wifi_manager_get_status(&wst);
+
+    if (wst.state == WIFI_STATE_CONNECTED) {
+        snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " %s", wst.ip_str);
+        lv_label_set_text(s_lbl_top_wifi, buf);
+        lv_obj_set_style_text_color(s_lbl_top_wifi, COL_ACCENT, 0);
+
+        snprintf(buf, sizeof(buf), "%s (%s | %d dBm)", wst.ssid, wst.ip_str, wst.rssi);
+        lv_label_set_text(s_lbl_wifi_status, buf);
+
+        snprintf(buf, sizeof(buf), "Browser setup: http://%s/", wst.ip_str);
+        lv_label_set_text(s_lbl_web_hint, buf);
+
+        /* Auto-connect to active Bambu printer once Wi-Fi is online */
+        if (!s_auto_connected) {
+            s_auto_connected = true;
+            bambu_printer_cfg_t active_cfg = {0};
+            if (bambu_store_get_active(&active_cfg)) {
+                bambu_mqtt_connect(&active_cfg);
+            }
+        }
+    } else {
+        lv_label_set_text(s_lbl_top_wifi, wst.state == WIFI_STATE_CONNECTING ? LV_SYMBOL_WIFI " ..." : LV_SYMBOL_WIFI " Off");
+        lv_obj_set_style_text_color(s_lbl_top_wifi, COL_MUTED, 0);
+        lv_label_set_text(s_lbl_wifi_status, "Wi-Fi not connected");
+        lv_label_set_text(s_lbl_web_hint, "Connect Wi-Fi in Settings for LAN & Web setup");
+    }
 
     if (s_prev_scanning && !wst.scanning) {
         s_wifi_list_dirty = true;
         if (s_btn_wifi_scan) {
-            lv_obj_t *lbl = lv_obj_get_child(s_btn_wifi_scan, 0);
-            if (lbl) lv_label_set_text(lbl, "Scan Networks");
+            lv_obj_t *l = lv_obj_get_child(s_btn_wifi_scan, 0);
+            if (l) lv_label_set_text(l, "Scan");
         }
     }
     s_prev_scanning = wst.scanning;
-
     if (s_wifi_list_dirty) {
         s_wifi_list_dirty = false;
         populate_wifi_list(&wst);
     }
 
-    if (wst.state == WIFI_STATE_CONNECTED) {
-        snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " %s (%d dBm)", wst.ip_str, wst.rssi);
-        lv_label_set_text(s_lbl_top_wifi, buf);
-        lv_obj_set_style_text_color(s_lbl_top_wifi, COL_GREEN, 0);
-
-        snprintf(buf, sizeof(buf), "Connected to %s  |  IP: %s  |  RSSI: %d dBm  |  MAC: %s",
-                 wst.ssid, wst.ip_str, wst.rssi, wst.mac_str);
-    } else if (wst.state == WIFI_STATE_CONNECTING) {
-        lv_label_set_text(s_lbl_top_wifi, LV_SYMBOL_WIFI " Connecting...");
-        lv_obj_set_style_text_color(s_lbl_top_wifi, COL_AMBER, 0);
-        snprintf(buf, sizeof(buf), "Connecting to %s...  |  MAC: %s", wst.ssid, wst.mac_str);
+    /* Panda Sense Ambient Temp & Humidity buttons on Home */
+    if (s_latest_env.valid) {
+        snprintf(buf, sizeof(buf), "Ambient\n%.1f C", s_latest_env.temperature_c);
+        lv_label_set_text(s_lbl_home_amb_temp, buf);
+        snprintf(buf, sizeof(buf), "Humidity\n%.1f %%", s_latest_env.humidity_rh);
+        lv_label_set_text(s_lbl_home_amb_hum, buf);
     } else {
-        lv_label_set_text(s_lbl_top_wifi, LV_SYMBOL_WIFI " Offline");
-        lv_obj_set_style_text_color(s_lbl_top_wifi, COL_MUTED, 0);
-        snprintf(buf, sizeof(buf), "Not connected  |  MAC: %s", wst.mac_str);
+        lv_label_set_text(s_lbl_home_amb_temp, "Ambient\n--.- C");
+        lv_label_set_text(s_lbl_home_amb_hum, "Humidity\n--.- %");
     }
-    lv_label_set_text(s_lbl_wifi_status, buf);
+
+    /* Bambu Lab Printer Telemetry */
+    bambu_printer_cfg_t pcfg = {0};
+    bool has_cfg = bambu_store_get_active(&pcfg);
+    bambu_telemetry_t tel;
+    bambu_mqtt_get_telemetry(&tel);
+
+    if (!has_cfg) {
+        lv_label_set_text(s_lbl_top_printer, "No Printer Configured");
+        lv_obj_set_style_text_color(s_lbl_top_printer, COL_AMBER, 0);
+    } else if (tel.conn_state == BAMBU_CONN_CONNECTED) {
+        snprintf(buf, sizeof(buf), "%s  [Online]", pcfg.name);
+        lv_label_set_text(s_lbl_top_printer, buf);
+        lv_obj_set_style_text_color(s_lbl_top_printer, COL_ACCENT, 0);
+    } else if (tel.conn_state == BAMBU_CONN_CONNECTING) {
+        snprintf(buf, sizeof(buf), "%s  [Connecting...]", pcfg.name);
+        lv_label_set_text(s_lbl_top_printer, buf);
+        lv_obj_set_style_text_color(s_lbl_top_printer, COL_AMBER, 0);
+    } else {
+        snprintf(buf, sizeof(buf), "%s  [Offline]", pcfg.name);
+        lv_label_set_text(s_lbl_top_printer, buf);
+        lv_obj_set_style_text_color(s_lbl_top_printer, COL_RED, 0);
+    }
+
+    /* Status Bar Notification (HMS alerts / stage info, fallback to Panda Sense) */
+    if (tel.notif_level >= 2 && tel.notification[0] != '\0') {
+        snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " %s", tel.notification);
+        lv_label_set_text(s_lbl_top_notif, buf);
+        lv_obj_set_style_text_color(s_lbl_top_notif, COL_RED, 0);
+    } else if (tel.notif_level == 1 && tel.notification[0] != '\0') {
+        snprintf(buf, sizeof(buf), LV_SYMBOL_BELL " %s", tel.notification);
+        lv_label_set_text(s_lbl_top_notif, buf);
+        lv_obj_set_style_text_color(s_lbl_top_notif, COL_BLUE, 0);
+    } else if (s_latest_env.valid) {
+        snprintf(buf, sizeof(buf), "%.1f C | %.0f%% RH", s_latest_env.temperature_c, s_latest_env.humidity_rh);
+        lv_label_set_text(s_lbl_top_notif, buf);
+        lv_obj_set_style_text_color(s_lbl_top_notif, COL_MUTED, 0);
+    } else {
+        lv_label_set_text(s_lbl_top_notif, "");
+    }
+
+    /* Home print status */
+    lv_label_set_text(s_lbl_job_name, tel.subtask_name[0] ? tel.subtask_name : "No Active Print");
+    lv_label_set_text(s_lbl_job_state, tel.gcode_state[0] ? tel.gcode_state : "OFFLINE");
+    lv_color_t st_col = COL_MUTED;
+    if (strcmp(tel.gcode_state, "RUNNING") == 0) st_col = COL_ACCENT;
+    else if (strcmp(tel.gcode_state, "PAUSE") == 0) st_col = COL_AMBER;
+    else if (strcmp(tel.gcode_state, "FAILED") == 0) st_col = COL_RED;
+    lv_obj_set_style_text_color(s_lbl_job_state, st_col, 0);
+
+    lv_bar_set_value(s_bar_progress, tel.progress_pct, LV_ANIM_OFF);
+    snprintf(buf, sizeof(buf), "%d%%", tel.progress_pct);
+    lv_label_set_text(s_lbl_progress_pct, buf);
+
+    char start_str[12] = "--:--";
+    if (tel.start_epoch >= 1700000000) {
+        time_t st = (time_t)tel.start_epoch;
+        struct tm tm_st;
+        localtime_r(&st, &tm_st);
+        snprintf(start_str, sizeof(start_str), "%02d:%02d", tm_st.tm_hour, tm_st.tm_min);
+    }
+    char fin_str[12] = "--h--m";
+    if (tel.end_epoch >= 1700000000) {
+        time_t fin = (time_t)tel.end_epoch;
+        struct tm tm_fin;
+        localtime_r(&fin, &tm_fin);
+        snprintf(fin_str, sizeof(fin_str), "%02dh%02dm", tm_fin.tm_hour, tm_fin.tm_min);
+    } else if (tel.remaining_min > 0) {
+        time_t now = 0;
+        time(&now);
+        if (now >= 1700000000) {
+            time_t fin = now + (time_t)tel.remaining_min * 60;
+            struct tm tm_fin;
+            localtime_r(&fin, &tm_fin);
+            snprintf(fin_str, sizeof(fin_str), "%02dh%02dm", tm_fin.tm_hour, tm_fin.tm_min);
+        }
+    }
+    snprintf(buf, sizeof(buf), "Start: %s\nLayer: %d / %d\nETA %dh%02dm at %s",
+             start_str, tel.layer_num, tel.total_layers,
+             tel.remaining_min / 60, tel.remaining_min % 60, fin_str);
+    lv_label_set_text(s_lbl_job_meta, buf);
+
+    /* Current Layer live camera / image (or chibi cyberpunk panda when idle/finished) */
+    bool is_printing = (strcmp(tel.gcode_state, "RUNNING") == 0 ||
+                        strcmp(tel.gcode_state, "PAUSE") == 0 ||
+                        strcmp(tel.gcode_state, "PREPARE") == 0);
+    bool th_ready = false, th_loading = false, th_jpeg = false;
+    uint32_t th_ver = 0;
+    uint16_t th_w = 0, th_h = 0;
+    bambu_thumb_get_status(&th_ready, &th_loading, &th_jpeg, &th_ver, &th_w, &th_h);
+
+    if (!is_printing) {
+        if (!s_showing_idle) {
+            s_showing_idle = true;
+            lv_img_set_zoom(s_img_thumb, 256);
+            lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
+            lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        if (s_showing_idle || th_ver != s_lv_thumb_ver) {
+            if (th_ready && th_w > 0 && th_h > 0) {
+                uint8_t *new_img = NULL;
+                size_t new_len = 0;
+                bool is_jpg = false;
+                if (bambu_thumb_copy_image(&new_img, &new_len, &is_jpg) == ESP_OK) {
+                    s_showing_idle = false;
+                    s_lv_thumb_ver = th_ver;
+                    lv_img_set_src(s_img_thumb, NULL);
+                    free(s_lv_png_buf);
+                    s_lv_png_buf = new_img;
+                    memset(&s_lv_png_dsc, 0, sizeof(s_lv_png_dsc));
+                    s_lv_png_dsc.header.cf = is_jpg ? LV_IMG_CF_RAW : LV_IMG_CF_RAW_ALPHA;
+                    s_lv_png_dsc.header.w  = th_w;
+                    s_lv_png_dsc.header.h  = th_h;
+                    s_lv_png_dsc.data_size = (uint32_t)new_len;
+                    s_lv_png_dsc.data      = s_lv_png_buf;
+
+                    uint32_t zx = (170U * 256U) / th_w;
+                    uint32_t zy = (214U * 256U) / th_h;
+                    uint32_t zoom = (zx < zy) ? zx : zy;
+                    if (zoom < 16) zoom = 16;
+                    if (zoom > 512) zoom = 512;
+                    lv_img_set_zoom(s_img_thumb, (uint16_t)zoom);
+                    lv_img_set_src(s_img_thumb, &s_lv_png_dsc);
+                    lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
+                }
+            } else if (!s_showing_idle) {
+                s_showing_idle = true;
+                lv_img_set_zoom(s_img_thumb, 256);
+                lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
+                lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    }
+
+    lv_obj_t *pr_lbl = lv_obj_get_child(s_btn_pause_resume, 0);
+    if (pr_lbl) {
+        lv_label_set_text(pr_lbl, strcmp(tel.gcode_state, "PAUSE") == 0 ? LV_SYMBOL_PLAY "\nResume" : LV_SYMBOL_PAUSE "\nPause");
+    }
+
+    for (int i = 0; i < 4; i++) {
+        if (s_spd_btns[i]) {
+            bool sel = (tel.speed_level == i + 1);
+            lv_obj_set_style_bg_color(s_spd_btns[i], sel ? COL_ACCENT : COL_SURFACE_ALT, 0);
+            lv_obj_t *l = lv_obj_get_child(s_spd_btns[i], 0);
+            if (l) lv_obj_set_style_text_color(l, sel ? COL_BG : COL_TEXT, 0);
+        }
+    }
+
+    /* Temperatures */
+    s_target_nozzle_cache = (int)tel.nozzle_target;
+    s_target_bed_cache    = (int)tel.bed_target;
+
+    snprintf(buf, sizeof(buf), "Nozzle\n%.1f C\n/ %.0f C", tel.nozzle_temp, tel.nozzle_target);
+    lv_label_set_text(s_lbl_home_nozzle, buf);
+    snprintf(buf, sizeof(buf), "Nozzle\n%.0f/%.0f C", tel.nozzle_temp, tel.nozzle_target);
+    lv_label_set_text(s_lbl_ctrl_nozzle, buf);
+
+    snprintf(buf, sizeof(buf), "Heatbed\n%.1f C\n/ %.0f C", tel.bed_temp, tel.bed_target);
+    lv_label_set_text(s_lbl_home_bed, buf);
+    snprintf(buf, sizeof(buf), "Heatbed\n%.0f/%.0f C", tel.bed_temp, tel.bed_target);
+    lv_label_set_text(s_lbl_ctrl_bed, buf);
+
+    /* Sync light & fan widgets without re-triggering MQTT commands */
+    s_syncing_ui = true;
+    if (tel.chamber_light_on) lv_obj_add_state(s_sw_light, LV_STATE_CHECKED);
+    else                      lv_obj_clear_state(s_sw_light, LV_STATE_CHECKED);
+
+    if (!lv_obj_has_state(s_sl_fan_part, LV_STATE_PRESSED)) {
+        lv_slider_set_value(s_sl_fan_part, tel.part_fan_pct, LV_ANIM_OFF);
+        snprintf(buf, sizeof(buf), "%d%%", tel.part_fan_pct);
+        lv_label_set_text(s_lbl_fan_part, buf);
+    }
+    if (!lv_obj_has_state(s_sl_fan_aux, LV_STATE_PRESSED)) {
+        lv_slider_set_value(s_sl_fan_aux, tel.aux_fan_pct, LV_ANIM_OFF);
+        snprintf(buf, sizeof(buf), "%d%%", tel.aux_fan_pct);
+        lv_label_set_text(s_lbl_fan_aux, buf);
+    }
+    if (!lv_obj_has_state(s_sl_fan_ch, LV_STATE_PRESSED)) {
+        lv_slider_set_value(s_sl_fan_ch, tel.chamber_fan_pct, LV_ANIM_OFF);
+        snprintf(buf, sizeof(buf), "%d%%", tel.chamber_fan_pct);
+        lv_label_set_text(s_lbl_fan_ch, buf);
+    }
+    s_syncing_ui = false;
+
+    /* AMS page update */
+    if (tel.ams[0].present) {
+        snprintf(buf, sizeof(buf), "AMS 1  |  Humidity: %d/5  |  Temp: %.1f C",
+                 tel.ams[0].humidity, tel.ams[0].temp_c);
+    } else {
+        snprintf(buf, sizeof(buf), "AMS 1  (No AMS telemetry yet)");
+    }
+    lv_label_set_text(s_lbl_ams_hdr, buf);
+
+    for (int i = 0; i < 4; i++) {
+        const bambu_ams_tray_t *tr = &tel.ams[0].trays[i];
+        bool is_active = (tel.active_tray == i);
+        lv_obj_set_style_border_color(s_ams_cards[i], is_active ? COL_ACCENT : COL_BORDER, 0);
+        lv_obj_set_style_border_width(s_ams_cards[i], is_active ? 2 : 1, 0);
+        lv_obj_set_style_bg_color(s_ams_swatch[i], tr->present ? lv_color_hex(tr->color_rgb) : COL_SURFACE_ALT, 0);
+        lv_label_set_text(s_ams_mat[i], tr->present ? tr->material : "Empty");
+        if (tr->present && tr->remain_pct >= 0) {
+            snprintf(buf, sizeof(buf), "%d%%", tr->remain_pct);
+        } else {
+            snprintf(buf, sizeof(buf), "--");
+        }
+        lv_label_set_text(s_ams_rem[i], buf);
+
+        if (s_home_fil_btn[i]) {
+            lv_obj_set_style_border_color(s_home_fil_btn[i], is_active ? COL_ACCENT : COL_BORDER, 0);
+            lv_obj_set_style_border_width(s_home_fil_btn[i], is_active ? 2 : 1, 0);
+            lv_obj_set_style_bg_color(s_home_fil_spool[i],
+                                      tr->present ? lv_color_hex(tr->color_rgb) : COL_BG, 0);
+            lv_label_set_text(s_home_fil_mat[i], (tr->present && tr->material[0]) ? tr->material : "--");
+        }
+    }
+
+    if (s_home_fil_btn[4]) {
+        bool ext_active = (tel.active_tray == 254);
+        lv_obj_set_style_border_color(s_home_fil_btn[4], ext_active ? COL_ACCENT : COL_BORDER, 0);
+        lv_obj_set_style_border_width(s_home_fil_btn[4], ext_active ? 2 : 1, 0);
+        lv_obj_set_style_bg_color(s_home_fil_spool[4],
+                                  tel.vt_tray.present ? lv_color_hex(tel.vt_tray.color_rgb) : COL_BG, 0);
+        lv_label_set_text(s_home_fil_mat[4],
+                          (tel.vt_tray.present && tel.vt_tray.material[0]) ? tel.vt_tray.material : "--");
+    }
+
+    if (tel.vt_tray.present) {
+        snprintf(buf, sizeof(buf), "External Spool: %s (%d-%d C)%s",
+                 tel.vt_tray.material, tel.vt_tray.temp_min, tel.vt_tray.temp_max,
+                 tel.active_tray == 254 ? "  [ACTIVE]" : "");
+    } else {
+        snprintf(buf, sizeof(buf), "External Spool: Not configured");
+    }
+    lv_label_set_text(s_lbl_ext_spool, buf);
+
+    /* SSDP discovered printers */
+    refresh_discovered_list();
+
+    /* Buddy (Bambuddy) page refresh */
+    if (s_lbl_buddy_hdr) {
+        bambuddy_status_t bst;
+        bambuddy_cfg_t bcfg;
+        bambuddy_client_get_status(&bst);
+        bambuddy_client_get_config(&bcfg);
+
+        if (!bst.configured) {
+            lv_label_set_text(s_lbl_buddy_hdr, "Bambuddy  [Not Configured] - tap cog to set up");
+            lv_obj_set_style_text_color(s_lbl_buddy_hdr, COL_AMBER, 0);
+            lv_label_set_text(s_lbl_buddy_stats, "No Bambuddy host configured.\nTap the cog icon on the top right\nor configure via the Web UI.");
+            lv_label_set_text(s_lbl_buddy_printers, "--");
+            lv_label_set_text(s_lbl_buddy_queue, "--");
+            lv_label_set_text(s_lbl_buddy_archives, "--");
+        } else if (!bst.online) {
+            snprintf(buf, sizeof(buf), "Bambuddy (%s)  [Offline]", bcfg.host);
+            lv_label_set_text(s_lbl_buddy_hdr, buf);
+            lv_obj_set_style_text_color(s_lbl_buddy_hdr, COL_RED, 0);
+            lv_label_set_text(s_lbl_buddy_stats, bst.error_msg[0] ? bst.error_msg : "Connecting to Bambuddy...");
+        } else {
+            snprintf(buf, sizeof(buf), "Bambuddy (%s)  [Online]", bcfg.host);
+            lv_label_set_text(s_lbl_buddy_hdr, buf);
+            lv_obj_set_style_text_color(s_lbl_buddy_hdr, COL_ACCENT, 0);
+
+            snprintf(buf, sizeof(buf),
+                     "Total Prints:  %d\n"
+                     "Success/Fail:  %d / %d\n"
+                     "Print Time:    %.1f hrs\n"
+                     "Filament:      %.0f g (%.2f kg)",
+                     bst.total_prints, bst.success_prints, bst.failed_prints,
+                     bst.total_hours, bst.total_filament_g, bst.total_filament_g / 1000.0f);
+            lv_label_set_text(s_lbl_buddy_stats, buf);
+
+            char lbuf[220];
+            if (bst.printer_count == 0) {
+                snprintf(lbuf, sizeof(lbuf), "No printers in Bambuddy");
+            } else {
+                int pos = 0;
+                for (int i = 0; i < bst.printer_count && i < BAMBUDDY_MAX_ITEMS; i++) {
+                    pos += snprintf(lbuf + pos, sizeof(lbuf) - pos, "%s%s [%s]",
+                                    i ? "\n" : "", bst.printers[i].name, bst.printers[i].status);
+                }
+            }
+            lv_label_set_text(s_lbl_buddy_printers, lbuf);
+
+            if (bst.queue_count == 0) {
+                snprintf(lbuf, sizeof(lbuf), "Queue is empty");
+            } else {
+                int pos = snprintf(lbuf, sizeof(lbuf), "%d queued:", bst.queue_count);
+                for (int i = 0; i < bst.queue_count && i < 3; i++) {
+                    pos += snprintf(lbuf + pos, sizeof(lbuf) - pos, "\n- %s (%s)",
+                                    bst.queue[i].name, bst.queue[i].status);
+                }
+            }
+            lv_label_set_text(s_lbl_buddy_queue, lbuf);
+
+            if (bst.archive_count == 0) {
+                snprintf(lbuf, sizeof(lbuf), "No recent archives");
+            } else {
+                int pos = 0;
+                for (int i = 0; i < bst.archive_count && i < BAMBUDDY_MAX_ITEMS; i++) {
+                    pos += snprintf(lbuf + pos, sizeof(lbuf) - pos, "%s%s (%s)",
+                                    i ? "\n" : "", bst.archives[i].name, bst.archives[i].status);
+                }
+            }
+            lv_label_set_text(s_lbl_buddy_archives, lbuf);
+        }
+    }
+
+    /* CPU & Memory info on Settings page */
+    if (s_lbl_sys_hw) {
+        esp_chip_info_t chip;
+        esp_chip_info(&chip);
+        size_t free_int   = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
+        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024;
+        size_t min_heap   = esp_get_minimum_free_heap_size() / 1024;
+        snprintf(buf, sizeof(buf),
+                 "CPU: ESP32-S3 (%d cores @ 240 MHz)\n"
+                 "SRAM Free: %u KB  |  PSRAM: %u KB\n"
+                 "Min Free Heap: %u KB",
+                 chip.cores, (unsigned)free_int, (unsigned)free_psram, (unsigned)min_heap);
+        lv_label_set_text(s_lbl_sys_hw, buf);
+    }
+
+    /* OTA info on Settings page */
+    ota_slot_info_t ota;
+    ota_server_get_info(&ota);
+    if (ota.ota_in_progress) {
+        snprintf(buf, sizeof(buf), "OTA Flashing: %d%%...", ota.ota_progress_pct);
+    } else {
+        snprintf(buf, sizeof(buf), "FW: v" PANDA_FW_VERSION " (%s) | Other: %s\nWeb UI: %s%s",
+                 ota.running_label, ota.other_label,
+                 wst.state == WIFI_STATE_CONNECTED ? "http://" : "connect Wi-Fi",
+                 wst.state == WIFI_STATE_CONNECTED ? wst.ip_str : "");
+    }
+    lv_label_set_text(s_lbl_ota_info, buf);
+    if (ota.other_valid) lv_obj_clear_state(s_btn_switch_slot, LV_STATE_DISABLED);
+    else                 lv_obj_add_state(s_btn_switch_slot, LV_STATE_DISABLED);
 }
 
-/* ---------------- Background Sensor Polling Task ---------------- */
+/* ---------------- Sensor Polling Task ---------------- */
 static void sensor_poll_task(void *arg)
 {
     (void)arg;
     while (1) {
         aht30_reading_t r = {0};
-        if (sensor_aht30_read(&r) == ESP_OK && r.valid) {
-            s_latest_env = r;
-        } else {
-            s_latest_env.valid = false;
-        }
+        if (sensor_aht30_read(&r) == ESP_OK && r.valid) s_latest_env = r;
+        else s_latest_env.valid = false;
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
 
-/* ---------------- Tab Builders ---------------- */
-static void build_overview_tab(lv_obj_t *tab)
+/* ---------------- Screen Builders ---------------- */
+static void build_home_page(lv_obj_t *p)
 {
-    lv_obj_set_style_pad_all(tab, 12, 0);
-    lv_obj_clear_flag(tab, LV_OBJ_FLAG_SCROLLABLE);
+    /* 1. Compact Print Status Card (~50% width: 214 x 278) */
+    lv_obj_t *c_job = create_card(p, "Print Status", 214, 278);
+    lv_obj_align(c_job, LV_ALIGN_TOP_LEFT, 0, 0);
 
-    /* Card 1: System Info */
-    lv_obj_t *c_sys = create_card(tab, "Hardware & SDK", 378, 170);
-    lv_obj_align(c_sys, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_lbl_job_state = lv_label_create(c_job);
+    lv_label_set_text(s_lbl_job_state, "OFFLINE");
+    lv_obj_set_style_text_font(s_lbl_job_state, &lv_font_montserrat_14, 0);
+    lv_obj_align(s_lbl_job_state, LV_ALIGN_TOP_RIGHT, 0, 0);
 
-    esp_chip_info_t chip;
-    esp_chip_info(&chip);
-    uint32_t flash_bytes = 0;
-    esp_flash_get_size(NULL, &flash_bytes);
-    size_t psram_bytes = esp_psram_get_size();
+    s_lbl_job_name = lv_label_create(c_job);
+    lv_label_set_text(s_lbl_job_name, "No Active Print");
+    lv_obj_set_style_text_font(s_lbl_job_name, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_job_name, COL_TEXT, 0);
+    lv_obj_set_width(s_lbl_job_name, 192);
+    lv_label_set_long_mode(s_lbl_job_name, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_job_name, LV_ALIGN_TOP_LEFT, 0, 22);
 
-    char sys_buf[220];
-    snprintf(sys_buf, sizeof(sys_buf),
-             "MCU:   ESP32-S3 (%d cores, rev %d.%d)\n"
-             "Flash: %lu MB DIO  |  PSRAM: %u MB Octal\n"
-             "LCD:   800x480 16-bit RGB565 (DE mode)\n"
-             "SDK:   ESP-IDF %s  |  LVGL %d.%d.%d",
-             chip.cores, chip.revision / 100, chip.revision % 100,
-             (unsigned long)(flash_bytes / (1024 * 1024)),
-             (unsigned)(psram_bytes / (1024 * 1024)),
-             esp_get_idf_version(),
-             lv_version_major(), lv_version_minor(), lv_version_patch());
+    /* Horizontal progress bar with current % inside */
+    s_bar_progress = lv_bar_create(c_job);
+    lv_obj_set_size(s_bar_progress, 192, 26);
+    lv_bar_set_range(s_bar_progress, 0, 100);
+    lv_bar_set_value(s_bar_progress, 0, LV_ANIM_OFF);
+    lv_obj_set_style_radius(s_bar_progress, 6, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_bar_progress, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_bar_progress, COL_SURFACE_ALT, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_bar_progress, COL_ACCENT, LV_PART_INDICATOR);
+    lv_obj_align(s_bar_progress, LV_ALIGN_TOP_MID, 0, 48);
 
-    s_lbl_sys_info = lv_label_create(c_sys);
-    lv_label_set_text(s_lbl_sys_info, sys_buf);
-    lv_obj_set_style_text_font(s_lbl_sys_info, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_sys_info, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(s_lbl_sys_info, 6, 0);
-    lv_obj_align(s_lbl_sys_info, LV_ALIGN_TOP_LEFT, 0, 30);
+    s_lbl_progress_pct = lv_label_create(s_bar_progress);
+    lv_label_set_text(s_lbl_progress_pct, "0%");
+    lv_obj_set_style_text_font(s_lbl_progress_pct, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_progress_pct, COL_TEXT, 0);
+    lv_obj_center(s_lbl_progress_pct);
 
-    /* Card 2: Memory Diagnostics */
-    lv_obj_t *c_mem = create_card(tab, "Memory", 378, 170);
-    lv_obj_align(c_mem, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_lbl_job_meta = lv_label_create(c_job);
+    lv_label_set_text(s_lbl_job_meta, "Start: --:--\nLayer: 0 / 0\nETA 0h00m at --h--m");
+    lv_obj_set_style_text_font(s_lbl_job_meta, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_job_meta, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(s_lbl_job_meta, 6, 0);
+    lv_obj_align(s_lbl_job_meta, LV_ALIGN_TOP_LEFT, 2, 86);
 
-    s_lbl_mem_info = lv_label_create(c_mem);
-    lv_label_set_text(s_lbl_mem_info, "Loading...");
-    lv_obj_set_style_text_font(s_lbl_mem_info, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(s_lbl_mem_info, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(s_lbl_mem_info, 10, 0);
-    lv_obj_align(s_lbl_mem_info, LV_ALIGN_TOP_LEFT, 0, 34);
+    s_btn_pause_resume = create_btn(c_job, LV_SYMBOL_PAUSE "\nPause", 92, 68, COL_AMBER, COL_BG, on_pause_resume_click, NULL);
+    lv_obj_set_style_text_font(lv_obj_get_child(s_btn_pause_resume, 0), &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_align(lv_obj_get_child(s_btn_pause_resume, 0), LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_btn_pause_resume, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
-    /* Card 3: Panda Sense (AHT30) */
-    lv_obj_t *c_env = create_card(tab, "Environment (Panda Sense)", 378, 176);
-    lv_obj_align(c_env, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *b_stop = create_btn(c_job, LV_SYMBOL_STOP "\nStop", 92, 68, COL_RED, COL_TEXT, on_stop_click, NULL);
+    lv_obj_set_style_text_font(lv_obj_get_child(b_stop, 0), &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_align(lv_obj_get_child(b_stop, 0), LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(b_stop, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
-    s_lbl_env_temp = lv_label_create(c_env);
-    lv_label_set_text(s_lbl_env_temp, "--.- C");
-    lv_obj_set_style_text_font(s_lbl_env_temp, &lv_font_montserrat_32, 0);
-    lv_obj_set_style_text_color(s_lbl_env_temp, COL_TEXT, 0);
-    lv_obj_align(s_lbl_env_temp, LV_ALIGN_TOP_LEFT, 4, 34);
+    /* 2. Current Layer / Idle Mascot Card (200 x 278) */
+    lv_obj_t *c_th = create_card(p, "Current Layer", 200, 278);
+    lv_obj_align(c_th, LV_ALIGN_TOP_LEFT, 224, 0);
 
-    s_lbl_env_hum = lv_label_create(c_env);
-    lv_label_set_text(s_lbl_env_hum, "--.- %");
-    lv_obj_set_style_text_font(s_lbl_env_hum, &lv_font_montserrat_32, 0);
-    lv_obj_set_style_text_color(s_lbl_env_hum, COL_ACCENT, 0);
-    lv_obj_align(s_lbl_env_hum, LV_ALIGN_TOP_RIGHT, -4, 34);
+    /* Initialize embedded 160x160 chibi cyberpunk panda PNG descriptor */
+    memset(&s_idle_png_dsc, 0, sizeof(s_idle_png_dsc));
+    s_idle_png_dsc.header.cf = LV_IMG_CF_RAW_ALPHA;
+    s_idle_png_dsc.header.w  = 160;
+    s_idle_png_dsc.header.h  = 160;
+    s_idle_png_dsc.data_size = (uint32_t)(panda_idle_png_end - panda_idle_png_start);
+    s_idle_png_dsc.data      = panda_idle_png_start;
 
-    s_lbl_env_status = lv_label_create(c_env);
-    lv_label_set_text(s_lbl_env_status, "Polling I2C1...");
-    lv_obj_set_style_text_font(s_lbl_env_status, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_env_status, COL_MUTED, 0);
-    lv_obj_align(s_lbl_env_status, LV_ALIGN_TOP_LEFT, 0, 84);
+    lv_obj_t *th_frame = lv_obj_create(c_th);
+    lv_obj_set_size(th_frame, 178, 226);
+    lv_obj_align(th_frame, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(th_frame, COL_BG, 0);
+    lv_obj_set_style_border_color(th_frame, COL_BORDER, 0);
+    lv_obj_set_style_border_width(th_frame, 1, 0);
+    lv_obj_set_style_radius(th_frame, 8, 0);
+    lv_obj_set_style_pad_all(th_frame, 4, 0);
+    lv_obj_clear_flag(th_frame, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *btn_scan = lv_btn_create(c_env);
-    lv_obj_set_size(btn_scan, 108, 34);
-    lv_obj_align(btn_scan, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(btn_scan, COL_SURFACE_ALT, 0);
-    lv_obj_add_event_cb(btn_scan, on_i2c_scan_click, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ls = lv_label_create(btn_scan);
-    lv_label_set_text(ls, "Scan I2C1");
-    lv_obj_center(ls);
+    s_img_thumb = lv_img_create(th_frame);
+    lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
+    lv_obj_center(s_img_thumb);
+    s_showing_idle = true;
 
-    s_lbl_i2c_scan = lv_label_create(c_env);
-    lv_label_set_text(s_lbl_i2c_scan, "GPIO3 SCL / GPIO4 SDA");
-    lv_obj_set_style_text_font(s_lbl_i2c_scan, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_i2c_scan, COL_MUTED, 0);
-    lv_obj_align(s_lbl_i2c_scan, LV_ALIGN_BOTTOM_LEFT, 118, -8);
+    /* 3. Temperatures & Chamber Light Card (250 x 278) */
+    lv_obj_t *c_tmp = create_card(p, "Thermals & Light", 250, 278);
+    lv_obj_align(c_tmp, LV_ALIGN_TOP_RIGHT, 0, 0);
 
-    /* Card 4: Touch & Quick Brightness */
-    lv_obj_t *c_tch = create_card(tab, "Touch & Brightness", 378, 176);
-    lv_obj_align(c_tch, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    /* Two side-by-side square temperature buttons (tap to open Control) */
+    lv_obj_t *btn_noz = lv_btn_create(c_tmp);
+    lv_obj_set_size(btn_noz, 108, 100);
+    lv_obj_align(btn_noz, LV_ALIGN_TOP_LEFT, 0, 24);
+    lv_obj_set_style_bg_color(btn_noz, COL_SURFACE_ALT, 0);
+    lv_obj_set_style_border_color(btn_noz, COL_AMBER, 0);
+    lv_obj_set_style_border_width(btn_noz, 1, 0);
+    lv_obj_set_style_radius(btn_noz, 10, 0);
+    lv_obj_set_style_shadow_width(btn_noz, 0, 0);
+    lv_obj_add_event_cb(btn_noz, on_thermal_btn_click, LV_EVENT_CLICKED, NULL);
 
-    s_lbl_touch_info = lv_label_create(c_tch);
-    lv_label_set_text(s_lbl_touch_info, "Checking GT911...");
-    lv_obj_set_style_text_font(s_lbl_touch_info, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_touch_info, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(s_lbl_touch_info, 6, 0);
-    lv_obj_align(s_lbl_touch_info, LV_ALIGN_TOP_LEFT, 0, 32);
+    s_lbl_home_nozzle = lv_label_create(btn_noz);
+    lv_label_set_text(s_lbl_home_nozzle, "Nozzle\n--.- C\n/ -- C");
+    lv_obj_set_style_text_font(s_lbl_home_nozzle, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_home_nozzle, COL_TEXT, 0);
+    lv_obj_set_style_text_align(s_lbl_home_nozzle, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_lbl_home_nozzle, 3, 0);
+    lv_obj_center(s_lbl_home_nozzle);
 
-    lv_obj_t *bl_title = lv_label_create(c_tch);
-    lv_label_set_text(bl_title, "Backlight:");
-    lv_obj_set_style_text_font(bl_title, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(bl_title, COL_MUTED, 0);
-    lv_obj_align(bl_title, LV_ALIGN_BOTTOM_LEFT, 0, -34);
+    lv_obj_t *btn_bed = lv_btn_create(c_tmp);
+    lv_obj_set_size(btn_bed, 108, 100);
+    lv_obj_align(btn_bed, LV_ALIGN_TOP_RIGHT, 0, 24);
+    lv_obj_set_style_bg_color(btn_bed, COL_SURFACE_ALT, 0);
+    lv_obj_set_style_border_color(btn_bed, COL_BLUE, 0);
+    lv_obj_set_style_border_width(btn_bed, 1, 0);
+    lv_obj_set_style_radius(btn_bed, 10, 0);
+    lv_obj_set_style_shadow_width(btn_bed, 0, 0);
+    lv_obj_add_event_cb(btn_bed, on_thermal_btn_click, LV_EVENT_CLICKED, NULL);
 
-    s_lbl_quick_bl = lv_label_create(c_tch);
-    lv_obj_set_style_text_font(s_lbl_quick_bl, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(s_lbl_quick_bl, COL_ACCENT, 0);
-    lv_obj_align(s_lbl_quick_bl, LV_ALIGN_BOTTOM_RIGHT, 0, -34);
+    s_lbl_home_bed = lv_label_create(btn_bed);
+    lv_label_set_text(s_lbl_home_bed, "Heatbed\n--.- C\n/ -- C");
+    lv_obj_set_style_text_font(s_lbl_home_bed, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_home_bed, COL_TEXT, 0);
+    lv_obj_set_style_text_align(s_lbl_home_bed, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_lbl_home_bed, 3, 0);
+    lv_obj_center(s_lbl_home_bed);
 
-    s_slider_quick_bl = lv_slider_create(c_tch);
-    lv_slider_set_range(s_slider_quick_bl, 5, 100);
-    lv_obj_set_size(s_slider_quick_bl, 344, 14);
-    lv_obj_align(s_slider_quick_bl, LV_ALIGN_BOTTOM_MID, 0, -6);
-    lv_obj_add_event_cb(s_slider_quick_bl, on_bl_slider_event, LV_EVENT_ALL, NULL);
-}
+    /* Two smaller square buttons for Panda Sense Ambient Temp & Humidity */
+    lv_obj_t *btn_at = lv_btn_create(c_tmp);
+    lv_obj_set_size(btn_at, 108, 66);
+    lv_obj_align(btn_at, LV_ALIGN_TOP_LEFT, 0, 134);
+    lv_obj_set_style_bg_color(btn_at, COL_BG, 0);
+    lv_obj_set_style_border_color(btn_at, COL_BORDER, 0);
+    lv_obj_set_style_border_width(btn_at, 1, 0);
+    lv_obj_set_style_radius(btn_at, 8, 0);
+    lv_obj_set_style_shadow_width(btn_at, 0, 0);
 
-static void build_display_tab(lv_obj_t *tab)
-{
-    lv_obj_set_style_pad_all(tab, 12, 0);
-    lv_obj_clear_flag(tab, LV_OBJ_FLAG_SCROLLABLE);
+    s_lbl_home_amb_temp = lv_label_create(btn_at);
+    lv_label_set_text(s_lbl_home_amb_temp, "Ambient\n--.- C");
+    lv_obj_set_style_text_font(s_lbl_home_amb_temp, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_home_amb_temp, COL_TEXT, 0);
+    lv_obj_set_style_text_align(s_lbl_home_amb_temp, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_lbl_home_amb_temp);
 
-    /* Left Card: Backlight & RGB565 Color Test */
-    lv_obj_t *c_bl = create_card(tab, "Backlight & RGB565 Color Check", 378, 358);
-    lv_obj_align(c_bl, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_t *btn_ah = lv_btn_create(c_tmp);
+    lv_obj_set_size(btn_ah, 108, 66);
+    lv_obj_align(btn_ah, LV_ALIGN_TOP_RIGHT, 0, 134);
+    lv_obj_set_style_bg_color(btn_ah, COL_BG, 0);
+    lv_obj_set_style_border_color(btn_ah, COL_BORDER, 0);
+    lv_obj_set_style_border_width(btn_ah, 1, 0);
+    lv_obj_set_style_radius(btn_ah, 8, 0);
+    lv_obj_set_style_shadow_width(btn_ah, 0, 0);
 
-    s_lbl_disp_bl = lv_label_create(c_bl);
-    lv_obj_set_style_text_font(s_lbl_disp_bl, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(s_lbl_disp_bl, COL_ACCENT, 0);
-    lv_obj_align(s_lbl_disp_bl, LV_ALIGN_TOP_RIGHT, 0, 28);
+    s_lbl_home_amb_hum = lv_label_create(btn_ah);
+    lv_label_set_text(s_lbl_home_amb_hum, "Humidity\n--.- %");
+    lv_obj_set_style_text_font(s_lbl_home_amb_hum, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_home_amb_hum, COL_BLUE, 0);
+    lv_obj_set_style_text_align(s_lbl_home_amb_hum, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_lbl_home_amb_hum);
 
-    lv_obj_t *lbl_pwm = lv_label_create(c_bl);
-    lv_label_set_text(lbl_pwm, "PWM Brightness (GPIO21)");
-    lv_obj_set_style_text_color(lbl_pwm, COL_TEXT, 0);
-    lv_obj_align(lbl_pwm, LV_ALIGN_TOP_LEFT, 0, 34);
+    lv_obj_t *l_lt = lv_label_create(c_tmp);
+    lv_label_set_text(l_lt, "Chamber Light");
+    lv_obj_set_style_text_font(l_lt, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(l_lt, COL_TEXT, 0);
+    lv_obj_align(l_lt, LV_ALIGN_BOTTOM_LEFT, 0, -10);
 
-    s_slider_disp_bl = lv_slider_create(c_bl);
-    lv_slider_set_range(s_slider_disp_bl, 5, 100);
-    lv_obj_set_size(s_slider_disp_bl, 344, 16);
-    lv_obj_align(s_slider_disp_bl, LV_ALIGN_TOP_MID, 0, 72);
-    lv_obj_add_event_cb(s_slider_disp_bl, on_bl_slider_event, LV_EVENT_ALL, NULL);
+    s_sw_light = lv_switch_create(c_tmp);
+    lv_obj_align(s_sw_light, LV_ALIGN_BOTTOM_RIGHT, 0, -6);
+    lv_obj_add_event_cb(s_sw_light, on_light_toggle, LV_EVENT_VALUE_CHANGED, NULL);
 
-    /* Preset buttons */
-    const uint8_t presets[4] = { 20, 50, 80, 100 };
-    for (int i = 0; i < 4; i++) {
-        lv_obj_t *btn = lv_btn_create(c_bl);
-        lv_obj_set_size(btn, 78, 38);
-        lv_obj_align(btn, LV_ALIGN_TOP_LEFT, i * 88, 108);
+    /* Bottom Strip: Filaments (left) + Print Speed (right) */
+    lv_obj_t *c_fil = create_card(p, "Filaments", 348, 126);
+    lv_obj_align(c_fil, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    const char *slot_names[5] = { "A1", "A2", "A3", "A4", "Ext" };
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *btn = lv_btn_create(c_fil);
+        lv_obj_set_size(btn, 60, 80);
         lv_obj_set_style_bg_color(btn, COL_SURFACE_ALT, 0);
-        lv_obj_add_event_cb(btn, on_bl_preset_click, LV_EVENT_CLICKED, (void *)(uintptr_t)presets[i]);
-        lv_obj_t *l = lv_label_create(btn);
-        char pbuf[8];
-        snprintf(pbuf, sizeof(pbuf), "%u%%", presets[i]);
-        lv_label_set_text(l, pbuf);
-        lv_obj_center(l);
+        lv_obj_set_style_border_color(btn, COL_BORDER, 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_radius(btn, 8, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_set_style_pad_all(btn, 2, 0);
+        lv_obj_align(btn, LV_ALIGN_BOTTOM_LEFT, i * 66, 0);
+        lv_obj_add_event_cb(btn, on_open_ams_click, LV_EVENT_CLICKED, NULL);
+        s_home_fil_btn[i] = btn;
+
+        lv_obj_t *l_slot = lv_label_create(btn);
+        lv_label_set_text(l_slot, slot_names[i]);
+        lv_obj_set_style_text_font(l_slot, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(l_slot, COL_MUTED, 0);
+        lv_obj_align(l_slot, LV_ALIGN_TOP_MID, 0, 0);
+
+        lv_obj_t *spool = lv_obj_create(btn);
+        lv_obj_set_size(spool, 30, 30);
+        lv_obj_set_style_radius(spool, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(spool, COL_BG, 0);
+        lv_obj_set_style_border_color(spool, COL_BORDER, 0);
+        lv_obj_set_style_border_width(spool, 2, 0);
+        lv_obj_set_style_pad_all(spool, 0, 0);
+        lv_obj_clear_flag(spool, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_align(spool, LV_ALIGN_CENTER, 0, 0);
+        s_home_fil_spool[i] = spool;
+
+        lv_obj_t *hub = lv_obj_create(spool);
+        lv_obj_set_size(hub, 10, 10);
+        lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(hub, COL_SURFACE, 0);
+        lv_obj_set_style_border_color(hub, COL_BORDER, 0);
+        lv_obj_set_style_border_width(hub, 1, 0);
+        lv_obj_clear_flag(hub, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_center(hub);
+
+        lv_obj_t *l_mat = lv_label_create(btn);
+        lv_label_set_text(l_mat, "--");
+        lv_obj_set_style_text_font(l_mat, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(l_mat, COL_TEXT, 0);
+        lv_obj_set_width(l_mat, 54);
+        lv_obj_set_style_text_align(l_mat, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(l_mat, LV_LABEL_LONG_CLIP);
+        lv_obj_align(l_mat, LV_ALIGN_BOTTOM_MID, 0, 0);
+        s_home_fil_mat[i] = l_mat;
     }
 
-    /* RGB565 Swatch Bar to verify Red/Green/Blue channel order */
-    lv_obj_t *lbl_rgb = lv_label_create(c_bl);
-    lv_label_set_text(lbl_rgb, "Channel Verification (Red / Green / Blue / White):");
-    lv_obj_set_style_text_font(lbl_rgb, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(lbl_rgb, COL_MUTED, 0);
-    lv_obj_align(lbl_rgb, LV_ALIGN_TOP_LEFT, 0, 174);
+    lv_obj_t *c_spd = create_card(p, "Print Speed", 326, 126);
+    lv_obj_align(c_spd, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
-    const lv_color_t swatches[4] = {
-        lv_color_hex(0xFF0000),
-        lv_color_hex(0x00FF00),
-        lv_color_hex(0x0000FF),
-        lv_color_hex(0xFFFFFF),
-    };
-    const char *names[4] = { "RED", "GREEN", "BLUE", "WHITE" };
+    const char *spd_labels[4] = { "Silent", "Normal", "Fast", "Faster" };
     for (int i = 0; i < 4; i++) {
-        lv_obj_t *sw = lv_obj_create(c_bl);
-        lv_obj_set_size(sw, 80, 96);
-        lv_obj_align(sw, LV_ALIGN_TOP_LEFT, i * 88, 204);
-        lv_obj_set_style_bg_color(sw, swatches[i], 0);
-        lv_obj_set_style_border_width(sw, 0, 0);
-        lv_obj_set_style_radius(sw, 6, 0);
-        lv_obj_clear_flag(sw, LV_OBJ_FLAG_SCROLLABLE);
-
-        lv_obj_t *l = lv_label_create(sw);
-        lv_label_set_text(l, names[i]);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_color(l, (i == 1 || i == 3) ? lv_color_black() : lv_color_white(), 0);
-        lv_obj_center(l);
+        int r = i / 2, c = i % 2;
+        s_spd_btns[i] = create_btn(c_spd, spd_labels[i], 148, 34, COL_SURFACE_ALT, COL_TEXT,
+                                   on_speed_click, (void *)(intptr_t)(i + 1));
+        lv_obj_align(s_spd_btns[i], LV_ALIGN_TOP_LEFT, c * 156, 26 + r * 42);
     }
-
-    /* Right Card: Interactive Touch Test Pad */
-    lv_obj_t *c_pad = create_card(tab, "Touch Test Pad (Drag Finger)", 378, 358);
-    lv_obj_align(c_pad, LV_ALIGN_TOP_RIGHT, 0, 0);
-
-    lv_obj_t *pad = lv_obj_create(c_pad);
-    lv_obj_set_size(pad, 350, 266);
-    lv_obj_align(pad, LV_ALIGN_TOP_MID, 0, 30);
-    lv_obj_set_style_bg_color(pad, COL_BG, 0);
-    lv_obj_set_style_border_color(pad, COL_ACCENT, 0);
-    lv_obj_set_style_border_width(pad, 1, 0);
-    lv_obj_set_style_radius(pad, 8, 0);
-    lv_obj_set_style_pad_all(pad, 0, 0);
-    lv_obj_clear_flag(pad, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(pad, on_touch_pad_event, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_event_cb(pad, on_touch_pad_event, LV_EVENT_PRESSED, NULL);
-
-    s_touch_dot = lv_obj_create(pad);
-    lv_obj_set_size(s_touch_dot, 16, 16);
-    lv_obj_set_style_radius(s_touch_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_touch_dot, COL_ACCENT, 0);
-    lv_obj_set_style_border_width(s_touch_dot, 0, 0);
-    lv_obj_add_flag(s_touch_dot, LV_OBJ_FLAG_HIDDEN);
-
-    s_lbl_touch_pad = lv_label_create(c_pad);
-    lv_label_set_text(s_lbl_touch_pad, "Touch anywhere inside the box");
-    lv_obj_set_style_text_font(s_lbl_touch_pad, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_touch_pad, COL_MUTED, 0);
-    lv_obj_align(s_lbl_touch_pad, LV_ALIGN_BOTTOM_MID, 0, -2);
 }
 
-static void build_wifi_tab(lv_obj_t *tab)
-{
-    lv_obj_set_style_pad_all(tab, 12, 0);
-    lv_obj_clear_flag(tab, LV_OBJ_FLAG_SCROLLABLE);
+/* Embedded 24x24 monochrome icons (recolored via LVGL img_recolor) */
+static const uint8_t s_ico_nozzle_map[] = {
+    0x00, 0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x7e, 0x00, 0x0f, 0xff, 0xf0,
+    0x0f, 0xff, 0xf0, 0x0c, 0x00, 0x30, 0x0f, 0xff, 0xf0, 0x0f, 0xff, 0xf0,
+    0x03, 0xff, 0xc0, 0x03, 0xff, 0xc0, 0x0f, 0xff, 0xf0, 0x0f, 0xff, 0xf0,
+    0x07, 0xff, 0xe0, 0x03, 0xff, 0xc0, 0x01, 0xff, 0x80, 0x00, 0xff, 0x00,
+    0x00, 0x7e, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x18, 0x00, 0x00, 0x18, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x7e, 0x00, 0x03, 0xff, 0xc0, 0x00, 0x00, 0x00,
+};
 
-    /* Top control bar */
-    s_lbl_wifi_status = lv_label_create(tab);
-    lv_label_set_text(s_lbl_wifi_status, "Wi-Fi initializing...");
+static const uint8_t s_ico_bed_map[] = {
+    0x00, 0x00, 0x00, 0x03, 0x0c, 0x30, 0x06, 0x18, 0x60, 0x06, 0x18, 0x60,
+    0x03, 0x0c, 0x30, 0x01, 0x86, 0x18, 0x01, 0x86, 0x18, 0x03, 0x0c, 0x30,
+    0x06, 0x18, 0x60, 0x03, 0x0c, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x3f, 0xff, 0xfc, 0x7f, 0xff, 0xfe, 0x7f, 0xff, 0xfe, 0x3f, 0xff, 0xfc,
+    0x00, 0x00, 0x00, 0x0e, 0x00, 0x70, 0x0e, 0x00, 0x70, 0x1f, 0x00, 0xf8,
+    0x1f, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t s_ico_fan_map[] = {
+    0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x03, 0xc3, 0xc0, 0x0e, 0x00, 0xf0,
+    0x1f, 0xc0, 0xf8, 0x1f, 0xf0, 0x78, 0x3f, 0xf0, 0x7c, 0x38, 0x78, 0x74,
+    0x60, 0x18, 0x76, 0x60, 0x18, 0xf6, 0x40, 0x3c, 0xe2, 0x41, 0xff, 0xe2,
+    0x47, 0xff, 0x82, 0x47, 0x3c, 0x02, 0x6f, 0x18, 0x06, 0x6e, 0x18, 0x06,
+    0x2e, 0x1e, 0x1c, 0x3e, 0x0f, 0xfc, 0x1e, 0x0f, 0xf8, 0x1f, 0x03, 0xf8,
+    0x0f, 0x00, 0x70, 0x03, 0xc3, 0xc0, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const lv_img_dsc_t s_ico_nozzle_dsc = {
+    .header = { .cf = LV_IMG_CF_ALPHA_1BIT, .w = 24, .h = 24 },
+    .data_size = sizeof(s_ico_nozzle_map),
+    .data = s_ico_nozzle_map,
+};
+
+static const lv_img_dsc_t s_ico_bed_dsc = {
+    .header = { .cf = LV_IMG_CF_ALPHA_1BIT, .w = 24, .h = 24 },
+    .data_size = sizeof(s_ico_bed_map),
+    .data = s_ico_bed_map,
+};
+
+static const lv_img_dsc_t s_ico_fan_dsc = {
+    .header = { .cf = LV_IMG_CF_ALPHA_1BIT, .w = 24, .h = 24 },
+    .data_size = sizeof(s_ico_fan_map),
+    .data = s_ico_fan_map,
+};
+
+static lv_obj_t *create_icon(lv_obj_t *parent, const lv_img_dsc_t *dsc, lv_color_t col)
+{
+    lv_obj_t *img = lv_img_create(parent);
+    lv_img_set_src(img, dsc);
+    lv_obj_set_style_img_recolor(img, col, 0);
+    lv_obj_set_style_img_recolor_opa(img, LV_OPA_COVER, 0);
+    return img;
+}
+
+static void build_control_page(lv_obj_t *p)
+{
+    /* Left Top: Toolhead Subgroup (344 x 312) */
+    lv_obj_t *c_th = create_card(p, "Toolhead", 344, 312);
+    lv_obj_align(c_th, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    /* Step selector */
+    const char *st_lbls[3] = { "1 mm", "10 mm", "50 mm" };
+    for (int i = 0; i < 3; i++) {
+        s_step_btns[i] = create_btn(c_th, st_lbls[i], 98, 32,
+                                    (i == 1) ? COL_ACCENT : COL_SURFACE_ALT,
+                                    (i == 1) ? COL_BG : COL_TEXT,
+                                    on_step_click, (void *)(intptr_t)i);
+        lv_obj_align(s_step_btns[i], LV_ALIGN_TOP_LEFT, i * 108, 24);
+    }
+
+    /* XY Pad */
+    lv_obj_t *b_yp = create_btn(c_th, "Y+", 68, 56, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)1);
+    lv_obj_align(b_yp, LV_ALIGN_TOP_LEFT, 76, 70);
+    lv_obj_t *b_xm = create_btn(c_th, "X-", 68, 56, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)3);
+    lv_obj_align(b_xm, LV_ALIGN_TOP_LEFT, 0, 134);
+    lv_obj_t *b_hm = create_btn(c_th, LV_SYMBOL_HOME, 68, 56, COL_ACCENT, COL_BG, on_jog_click, (void *)7);
+    lv_obj_align(b_hm, LV_ALIGN_TOP_LEFT, 76, 134);
+    lv_obj_t *b_xp = create_btn(c_th, "X+", 68, 56, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)4);
+    lv_obj_align(b_xp, LV_ALIGN_TOP_LEFT, 152, 134);
+    lv_obj_t *b_ym = create_btn(c_th, "Y-", 68, 56, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)2);
+    lv_obj_align(b_ym, LV_ALIGN_TOP_LEFT, 76, 198);
+
+    /* Z Column */
+    lv_obj_t *b_zp = create_btn(c_th, "Z+", 74, 84, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)5);
+    lv_obj_align(b_zp, LV_ALIGN_TOP_RIGHT, 0, 70);
+    lv_obj_t *b_zm = create_btn(c_th, "Z-", 74, 84, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)6);
+    lv_obj_align(b_zm, LV_ALIGN_TOP_RIGHT, 0, 170);
+
+    /* Left Bottom: Extruder Subgroup (344 x 92) */
+    lv_obj_t *c_ex = create_card(p, "Extruder", 344, 92);
+    lv_obj_align(c_ex, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    lv_obj_t *b_ret = create_btn(c_ex, "Retract -10", 154, 42, COL_SURFACE_ALT, COL_TEXT, on_jog_click, (void *)9);
+    lv_obj_align(b_ret, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *b_ext = create_btn(c_ex, "Extrude +10", 154, 42, COL_BLUE, COL_BG, on_jog_click, (void *)8);
+    lv_obj_align(b_ext, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    /* Right Top: Heaters Group (330 x 170) */
+    lv_obj_t *c_ht = create_card(p, "Heaters", 330, 170);
+    lv_obj_align(c_ht, LV_ALIGN_TOP_RIGHT, 0, 0);
+
+    /* Nozzle row */
+    lv_obj_t *ico_noz = create_icon(c_ht, &s_ico_nozzle_dsc, COL_AMBER);
+    lv_obj_align(ico_noz, LV_ALIGN_TOP_LEFT, 0, 41);
+
+    s_lbl_ctrl_nozzle = lv_label_create(c_ht);
+    lv_label_set_text(s_lbl_ctrl_nozzle, "Nozzle\n--/-- C");
+    lv_obj_set_style_text_font(s_lbl_ctrl_nozzle, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_ctrl_nozzle, COL_AMBER, 0);
+    lv_obj_set_style_text_line_space(s_lbl_ctrl_nozzle, 3, 0);
+    lv_obj_align(s_lbl_ctrl_nozzle, LV_ALIGN_TOP_LEFT, 28, 34);
+
+    lv_obj_t *bn1 = create_btn(c_ht, "-10", 46, 42, COL_SURFACE_ALT, COL_TEXT, on_temp_nudge, (void *)(150 - 10));
+    lv_obj_align(bn1, LV_ALIGN_TOP_LEFT, 108, 32);
+    lv_obj_t *bn2 = create_btn(c_ht, "+10", 46, 42, COL_SURFACE_ALT, COL_TEXT, on_temp_nudge, (void *)(150 + 10));
+    lv_obj_align(bn2, LV_ALIGN_TOP_LEFT, 158, 32);
+    lv_obj_t *bn3 = create_btn(c_ht, "+50", 46, 42, COL_SURFACE_ALT, COL_TEXT, on_temp_nudge, (void *)(150 + 50));
+    lv_obj_align(bn3, LV_ALIGN_TOP_LEFT, 208, 32);
+    lv_obj_t *bn4 = create_btn(c_ht, "Off", 48, 42, COL_RED, COL_TEXT, on_temp_nudge, (void *)1000);
+    lv_obj_align(bn4, LV_ALIGN_TOP_RIGHT, 0, 32);
+
+    /* Heatbed row */
+    lv_obj_t *ico_bed = create_icon(c_ht, &s_ico_bed_dsc, COL_BLUE);
+    lv_obj_align(ico_bed, LV_ALIGN_TOP_LEFT, 0, 107);
+
+    s_lbl_ctrl_bed = lv_label_create(c_ht);
+    lv_label_set_text(s_lbl_ctrl_bed, "Heatbed\n--/-- C");
+    lv_obj_set_style_text_font(s_lbl_ctrl_bed, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_ctrl_bed, COL_BLUE, 0);
+    lv_obj_set_style_text_line_space(s_lbl_ctrl_bed, 3, 0);
+    lv_obj_align(s_lbl_ctrl_bed, LV_ALIGN_TOP_LEFT, 28, 100);
+
+    lv_obj_t *bb1 = create_btn(c_ht, "-10", 46, 42, COL_SURFACE_ALT, COL_TEXT, on_temp_nudge, (void *)(250 - 10));
+    lv_obj_align(bb1, LV_ALIGN_TOP_LEFT, 108, 98);
+    lv_obj_t *bb2 = create_btn(c_ht, "+10", 46, 42, COL_SURFACE_ALT, COL_TEXT, on_temp_nudge, (void *)(250 + 10));
+    lv_obj_align(bb2, LV_ALIGN_TOP_LEFT, 158, 98);
+    lv_obj_t *bb3 = create_btn(c_ht, "+20", 46, 42, COL_SURFACE_ALT, COL_TEXT, on_temp_nudge, (void *)(250 + 20));
+    lv_obj_align(bb3, LV_ALIGN_TOP_LEFT, 208, 98);
+    lv_obj_t *bb4 = create_btn(c_ht, "Off", 48, 42, COL_RED, COL_TEXT, on_temp_nudge, (void *)2000);
+    lv_obj_align(bb4, LV_ALIGN_TOP_RIGHT, 0, 98);
+
+    /* Right Bottom: Separate Fans Group (330 x 230) */
+    lv_obj_t *c_fn = create_card(p, "Fans", 330, 230);
+    lv_obj_align(c_fn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    const char *fnames[3] = { "Part Fan (P1)", "Aux Fan (P2)", "Chamber Fan (P3)" };
+    lv_obj_t **sliders[3] = { &s_sl_fan_part, &s_sl_fan_aux, &s_sl_fan_ch };
+    lv_obj_t **flbls[3]   = { &s_lbl_fan_part, &s_lbl_fan_aux, &s_lbl_fan_ch };
+    for (int i = 0; i < 3; i++) {
+        lv_coord_t y = 30 + i * 64;
+        lv_obj_t *fl = lv_label_create(c_fn);
+        lv_label_set_text(fl, fnames[i]);
+        lv_obj_set_style_text_color(fl, COL_TEXT, 0);
+        lv_obj_align(fl, LV_ALIGN_TOP_LEFT, 0, y);
+
+        *flbls[i] = lv_label_create(c_fn);
+        lv_label_set_text(*flbls[i], "0%");
+        lv_obj_set_style_text_color(*flbls[i], COL_BLUE, 0);
+        lv_obj_align(*flbls[i], LV_ALIGN_TOP_RIGHT, 0, y);
+
+        lv_obj_t *ico_fan = create_icon(c_fn, &s_ico_fan_dsc, COL_BLUE);
+        lv_obj_align(ico_fan, LV_ALIGN_TOP_LEFT, 0, y + 23);
+
+        *sliders[i] = lv_slider_create(c_fn);
+        lv_slider_set_range(*sliders[i], 0, 100);
+        lv_obj_set_size(*sliders[i], 262, 14);
+        lv_obj_align(*sliders[i], LV_ALIGN_TOP_RIGHT, -4, y + 28);
+        lv_obj_add_event_cb(*sliders[i], on_fan_slider_event, LV_EVENT_ALL, (void *)(intptr_t)(i + 1));
+    }
+}
+
+static void build_ams_page(lv_obj_t *p)
+{
+    lv_obj_t *hdr_card = create_card(p, NULL, 684, 54);
+    lv_obj_align(hdr_card, LV_ALIGN_TOP_MID, 0, 0);
+
+    s_lbl_ams_hdr = lv_label_create(hdr_card);
+    lv_label_set_text(s_lbl_ams_hdr, "AMS 1");
+    lv_obj_set_style_text_font(s_lbl_ams_hdr, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_ams_hdr, COL_TEXT, 0);
+    lv_obj_align(s_lbl_ams_hdr, LV_ALIGN_LEFT_MID, 4, 0);
+
+    lv_obj_t *b_un = create_btn(hdr_card, "Unload Filament", 150, 34, COL_RED, COL_TEXT, on_ams_unload_click, NULL);
+    lv_obj_align(b_un, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    /* 4 AMS Tray Cards */
+    for (int i = 0; i < 4; i++) {
+        char ttitle[12];
+        snprintf(ttitle, sizeof(ttitle), "Slot A%d", i + 1);
+        s_ams_cards[i] = create_card(p, ttitle, 163, 276);
+        lv_obj_align(s_ams_cards[i], LV_ALIGN_TOP_LEFT, i * 173, 66);
+        lv_obj_add_flag(s_ams_cards[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(s_ams_cards[i], on_ams_slot_card_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        s_ams_swatch[i] = lv_obj_create(s_ams_cards[i]);
+        lv_obj_set_size(s_ams_swatch[i], 96, 96);
+        lv_obj_set_style_radius(s_ams_swatch[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(s_ams_swatch[i], COL_SURFACE_ALT, 0);
+        lv_obj_set_style_border_color(s_ams_swatch[i], COL_BORDER, 0);
+        lv_obj_set_style_border_width(s_ams_swatch[i], 3, 0);
+        lv_obj_clear_flag(s_ams_swatch[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(s_ams_swatch[i], LV_ALIGN_TOP_MID, 0, 30);
+
+        s_ams_mat[i] = lv_label_create(s_ams_cards[i]);
+        lv_label_set_text(s_ams_mat[i], "Empty");
+        lv_obj_set_style_text_font(s_ams_mat[i], &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(s_ams_mat[i], COL_TEXT, 0);
+        lv_obj_align(s_ams_mat[i], LV_ALIGN_TOP_MID, 0, 140);
+
+        s_ams_rem[i] = lv_label_create(s_ams_cards[i]);
+        lv_label_set_text(s_ams_rem[i], "--");
+        lv_obj_set_style_text_color(s_ams_rem[i], COL_MUTED, 0);
+        lv_obj_align(s_ams_rem[i], LV_ALIGN_TOP_MID, 0, 168);
+
+        lv_obj_t *bl = create_btn(s_ams_cards[i], "Load", 136, 38, COL_ACCENT, COL_BG,
+                                  on_ams_load_click, (void *)(intptr_t)i);
+        lv_obj_align(bl, LV_ALIGN_BOTTOM_MID, 0, 0);
+    }
+
+    /* External spool bar with Load / Unload controls (tap bar to edit type/color) */
+    lv_obj_t *c_ext = create_card(p, NULL, 684, 58);
+    lv_obj_align(c_ext, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_flag(c_ext, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(c_ext, on_ams_slot_card_click, LV_EVENT_CLICKED, (void *)(intptr_t)254);
+
+    s_lbl_ext_spool = lv_label_create(c_ext);
+    lv_label_set_text(s_lbl_ext_spool, "External Spool: Not configured");
+    lv_obj_set_style_text_font(s_lbl_ext_spool, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_ext_spool, COL_TEXT, 0);
+    lv_obj_set_width(s_lbl_ext_spool, 430);
+    lv_label_set_long_mode(s_lbl_ext_spool, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_ext_spool, LV_ALIGN_LEFT_MID, 4, 0);
+
+    lv_obj_t *b_ext_ld = create_btn(c_ext, "Load Ext", 98, 36, COL_ACCENT, COL_BG,
+                                    on_ams_load_click, (void *)(intptr_t)254);
+    lv_obj_align(b_ext_ld, LV_ALIGN_RIGHT_MID, -110, 0);
+
+    lv_obj_t *b_ext_un = create_btn(c_ext, "Unload Ext", 102, 36, COL_RED, COL_TEXT,
+                                    on_ams_unload_click, NULL);
+    lv_obj_align(b_ext_un, LV_ALIGN_RIGHT_MID, 0, 0);
+}
+
+static void build_buddy_page(lv_obj_t *p)
+{
+    /* Top Header with Refresh & Cog Button on Top Right */
+    lv_obj_t *hdr = create_card(p, NULL, 684, 50);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 0);
+
+    s_lbl_buddy_hdr = lv_label_create(hdr);
+    lv_label_set_text(s_lbl_buddy_hdr, "Bambuddy  [Not Configured]");
+    lv_obj_set_style_text_font(s_lbl_buddy_hdr, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_buddy_hdr, COL_AMBER, 0);
+    lv_obj_set_width(s_lbl_buddy_hdr, 540);
+    lv_label_set_long_mode(s_lbl_buddy_hdr, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_buddy_hdr, LV_ALIGN_LEFT_MID, 4, 0);
+
+    lv_obj_t *b_ref = create_btn(hdr, LV_SYMBOL_REFRESH, 40, 34, COL_SURFACE_ALT, COL_TEXT,
+                                 on_buddy_refresh_click, NULL);
+    lv_obj_align(b_ref, LV_ALIGN_RIGHT_MID, -48, 0);
+
+    lv_obj_t *b_cog = create_btn(hdr, LV_SYMBOL_SETTINGS, 40, 34, COL_ACCENT, COL_BG,
+                                 on_buddy_cog_click, NULL);
+    lv_obj_align(b_cog, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    /* 2x2 Info Cards */
+    lv_obj_t *c_st = create_card(p, "Fleet Stats", 336, 172);
+    lv_obj_align(c_st, LV_ALIGN_TOP_LEFT, 0, 60);
+    s_lbl_buddy_stats = lv_label_create(c_st);
+    lv_label_set_text(s_lbl_buddy_stats, "--");
+    lv_obj_set_style_text_font(s_lbl_buddy_stats, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_buddy_stats, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(s_lbl_buddy_stats, 6, 0);
+    lv_obj_set_width(s_lbl_buddy_stats, 312);
+    lv_label_set_long_mode(s_lbl_buddy_stats, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_lbl_buddy_stats, LV_ALIGN_TOP_LEFT, 0, 26);
+
+    lv_obj_t *c_pr = create_card(p, "Bambuddy Printers", 336, 172);
+    lv_obj_align(c_pr, LV_ALIGN_TOP_RIGHT, 0, 60);
+    s_lbl_buddy_printers = lv_label_create(c_pr);
+    lv_label_set_text(s_lbl_buddy_printers, "--");
+    lv_obj_set_style_text_font(s_lbl_buddy_printers, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_buddy_printers, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(s_lbl_buddy_printers, 6, 0);
+    lv_obj_set_width(s_lbl_buddy_printers, 312);
+    lv_label_set_long_mode(s_lbl_buddy_printers, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_buddy_printers, LV_ALIGN_TOP_LEFT, 0, 26);
+
+    lv_obj_t *c_qu = create_card(p, "Print Queue", 336, 172);
+    lv_obj_align(c_qu, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    s_lbl_buddy_queue = lv_label_create(c_qu);
+    lv_label_set_text(s_lbl_buddy_queue, "--");
+    lv_obj_set_style_text_font(s_lbl_buddy_queue, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_buddy_queue, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(s_lbl_buddy_queue, 6, 0);
+    lv_obj_set_width(s_lbl_buddy_queue, 312);
+    lv_label_set_long_mode(s_lbl_buddy_queue, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_buddy_queue, LV_ALIGN_TOP_LEFT, 0, 26);
+
+    lv_obj_t *c_ar = create_card(p, "Recent Archives", 336, 172);
+    lv_obj_align(c_ar, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    s_lbl_buddy_archives = lv_label_create(c_ar);
+    lv_label_set_text(s_lbl_buddy_archives, "--");
+    lv_obj_set_style_text_font(s_lbl_buddy_archives, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_buddy_archives, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(s_lbl_buddy_archives, 6, 0);
+    lv_obj_set_width(s_lbl_buddy_archives, 312);
+    lv_label_set_long_mode(s_lbl_buddy_archives, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_buddy_archives, LV_ALIGN_TOP_LEFT, 0, 26);
+}
+
+static void build_printers_page(lv_obj_t *p)
+{
+    lv_obj_t *c_sav = create_card(p, "Saved Printers (Tap to Select)", 336, 360);
+    lv_obj_align(c_sav, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_saved_list = lv_obj_create(c_sav);
+    lv_obj_set_size(s_saved_list, 314, 312);
+    lv_obj_align(s_saved_list, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_opa(s_saved_list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_saved_list, 0, 0);
+    lv_obj_set_style_pad_all(s_saved_list, 0, 0);
+    lv_obj_set_flex_flow(s_saved_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_saved_list, 8, 0);
+
+    lv_obj_t *c_disc = create_card(p, "LAN Auto-Discovery (SSDP)", 336, 360);
+    lv_obj_align(c_disc, LV_ALIGN_TOP_RIGHT, 0, 0);
+
+    s_disc_list = lv_list_create(c_disc);
+    lv_obj_set_size(s_disc_list, 314, 312);
+    lv_obj_align(s_disc_list, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(s_disc_list, COL_BG, 0);
+    lv_obj_set_style_border_color(s_disc_list, COL_BORDER, 0);
+
+    lv_obj_t *c_hint = create_card(p, NULL, 684, 44);
+    lv_obj_align(c_hint, LV_ALIGN_BOTTOM_MID, 0, 0);
+    s_lbl_web_hint = lv_label_create(c_hint);
+    lv_label_set_text(s_lbl_web_hint, "Connect Wi-Fi in Settings for LAN & Web setup");
+    lv_obj_set_style_text_color(s_lbl_web_hint, COL_BLUE, 0);
+    lv_obj_align(s_lbl_web_hint, LV_ALIGN_LEFT_MID, 4, 0);
+
+    refresh_saved_printers_list();
+}
+
+static void build_settings_page(lv_obj_t *p)
+{
+    /* Left: Wi-Fi */
+    lv_obj_t *c_wf = create_card(p, "Wi-Fi (2.4 GHz)", 336, 414);
+    lv_obj_align(c_wf, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_lbl_wifi_status = lv_label_create(c_wf);
+    lv_label_set_text(s_lbl_wifi_status, "Wi-Fi not connected");
     lv_obj_set_style_text_font(s_lbl_wifi_status, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_wifi_status, COL_TEXT, 0);
-    lv_obj_align(s_lbl_wifi_status, LV_ALIGN_TOP_LEFT, 0, 10);
+    lv_obj_set_width(s_lbl_wifi_status, 224);
+    lv_label_set_long_mode(s_lbl_wifi_status, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_wifi_status, LV_ALIGN_TOP_LEFT, 0, 30);
 
-    s_btn_wifi_scan = lv_btn_create(tab);
-    lv_obj_set_size(s_btn_wifi_scan, 145, 38);
-    lv_obj_align(s_btn_wifi_scan, LV_ALIGN_TOP_RIGHT, -130, 0);
-    lv_obj_set_style_bg_color(s_btn_wifi_scan, COL_ACCENT, 0);
-    lv_obj_add_event_cb(s_btn_wifi_scan, on_wifi_scan_click, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ls = lv_label_create(s_btn_wifi_scan);
-    lv_label_set_text(ls, "Scan Networks");
-    lv_obj_set_style_text_color(ls, COL_BG, 0);
-    lv_obj_center(ls);
+    s_btn_wifi_scan = create_btn(c_wf, "Scan", 76, 34, COL_ACCENT, COL_BG, on_wifi_scan_click, NULL);
+    lv_obj_align(s_btn_wifi_scan, LV_ALIGN_TOP_RIGHT, 0, 22);
 
-    lv_obj_t *btn_disc = lv_btn_create(tab);
-    lv_obj_set_size(btn_disc, 118, 38);
-    lv_obj_align(btn_disc, LV_ALIGN_TOP_RIGHT, 0, 0);
-    lv_obj_set_style_bg_color(btn_disc, COL_SURFACE_ALT, 0);
-    lv_obj_add_event_cb(btn_disc, on_wifi_disconnect_click, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ld = lv_label_create(btn_disc);
-    lv_label_set_text(ld, "Disconnect");
-    lv_obj_center(ld);
-
-    /* Scrollable AP list */
-    s_wifi_list = lv_list_create(tab);
-    lv_obj_set_size(s_wifi_list, 772, 304);
+    s_wifi_list = lv_list_create(c_wf);
+    lv_obj_set_size(s_wifi_list, 314, 326);
     lv_obj_align(s_wifi_list, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(s_wifi_list, COL_SURFACE, 0);
+    lv_obj_set_style_bg_color(s_wifi_list, COL_BG, 0);
     lv_obj_set_style_border_color(s_wifi_list, COL_BORDER, 0);
-    lv_list_add_text(s_wifi_list, "Tap 'Scan Networks' to discover 2.4 GHz Wi-Fi APs.");
-}
+    lv_list_add_text(s_wifi_list, "Tap 'Scan' to find 2.4 GHz Wi-Fi networks.");
 
-static void build_system_tab(lv_obj_t *tab)
-{
-    lv_obj_set_style_pad_all(tab, 12, 0);
-    lv_obj_clear_flag(tab, LV_OBJ_FLAG_SCROLLABLE);
+    /* Right Top: Display, CPU/Memory & OTA (336 x 324) */
+    lv_obj_t *c_sys = create_card(p, "Display, System & OTA", 336, 324);
+    lv_obj_align(c_sys, LV_ALIGN_TOP_RIGHT, 0, 0);
 
-    lv_obj_t *c_pins = create_card(tab, "Panda Touch Verified GPIO Pinout", 540, 358);
-    lv_obj_align(c_pins, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_t *l_bl = lv_label_create(c_sys);
+    lv_label_set_text(l_bl, "Backlight");
+    lv_obj_set_style_text_color(l_bl, COL_TEXT, 0);
+    lv_obj_align(l_bl, LV_ALIGN_TOP_LEFT, 0, 22);
 
-    lv_obj_t *lbl = lv_label_create(c_pins);
-    lv_label_set_text(lbl,
-        "RGB LCD (DE Mode, 800x480 @ 14.8 MHz)\n"
-        "  PCLK: GPIO5   |  DE: GPIO38   |  RST: GPIO46\n"
-        "  R[0..4]: GPIO 6, 7, 8, 9, 10\n"
-        "  G[0..5]: GPIO 11, 12, 13, 14, 15, 16\n"
-        "  B[0..4]: GPIO 17, 18, 48, 47, 39\n"
-        "\n"
-        "Backlight PWM (LEDC):   GPIO21 (5 kHz, 10-bit)\n"
-        "GT911 Touch (I2C0):     SCL=GPIO1, SDA=GPIO2, INT=40, RST=41\n"
-        "Panda Sense (I2C1):     SCL=GPIO3, SDA=GPIO4 (AHT30 @ 0x38)\n"
-        "USB-A Host (OTG):       D-=GPIO19, D+=GPIO20\n"
-        "USB-C Flash/Serial:     CH340K -> UART0 (115200 bps)"
-    );
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(lbl, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(lbl, 6, 0);
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 34);
+    s_lbl_bl = lv_label_create(c_sys);
+    lv_obj_set_style_text_color(s_lbl_bl, COL_ACCENT, 0);
+    lv_obj_align(s_lbl_bl, LV_ALIGN_TOP_RIGHT, 0, 22);
 
-    lv_obj_t *c_act = create_card(tab, "Actions", 216, 358);
-    lv_obj_align(c_act, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_slider_bl = lv_slider_create(c_sys);
+    lv_slider_set_range(s_slider_bl, 5, 100);
+    lv_obj_set_size(s_slider_bl, 304, 14);
+    lv_obj_align(s_slider_bl, LV_ALIGN_TOP_MID, 0, 48);
+    lv_obj_add_event_cb(s_slider_bl, on_bl_slider_event, LV_EVENT_ALL, NULL);
 
-    lv_obj_t *btn_reb = lv_btn_create(c_act);
-    lv_obj_set_size(btn_reb, 184, 48);
-    lv_obj_align(btn_reb, LV_ALIGN_TOP_MID, 0, 42);
-    lv_obj_set_style_bg_color(btn_reb, COL_RED, 0);
-    lv_obj_add_event_cb(btn_reb, on_reboot_click, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lr = lv_label_create(btn_reb);
-    lv_label_set_text(lr, LV_SYMBOL_POWER "  Reboot Device");
-    lv_obj_center(lr);
+    s_lbl_sys_hw = lv_label_create(c_sys);
+    lv_label_set_text(s_lbl_sys_hw, "CPU: ESP32-S3\nSRAM / PSRAM: ...");
+    lv_obj_set_style_text_font(s_lbl_sys_hw, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_sys_hw, COL_TEXT, 0);
+    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 3, 0);
+    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 72);
 
-    lv_obj_t *note = lv_label_create(c_act);
-    lv_label_set_text(note,
-        "Custom ESP-IDF v5\nstarter firmware.\n\n"
-        "Edit ui_dashboard.c\nand board_config.h\nto build your own\nPanda Touch app.");
-    lv_obj_set_style_text_font(note, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(note, COL_MUTED, 0);
-    lv_obj_set_style_text_line_space(note, 4, 0);
-    lv_obj_align(note, LV_ALIGN_BOTTOM_LEFT, 0, -6);
+    /* Timezone selector for SNTP clock */
+    lv_obj_t *l_tz_t = lv_label_create(c_sys);
+    lv_label_set_text(l_tz_t, "Clock TZ:");
+    lv_obj_set_style_text_font(l_tz_t, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(l_tz_t, COL_MUTED, 0);
+    lv_obj_align(l_tz_t, LV_ALIGN_TOP_LEFT, 0, 134);
+
+    lv_obj_t *b_tzm = create_btn(c_sys, "-", 40, 28, COL_SURFACE_ALT, COL_TEXT, on_tz_nudge, (void *)(intptr_t)-1);
+    lv_obj_align(b_tzm, LV_ALIGN_TOP_LEFT, 82, 128);
+
+    s_lbl_tz = lv_label_create(c_sys);
+    char tzbuf[16];
+    snprintf(tzbuf, sizeof(tzbuf), "UTC%+d", wifi_manager_get_tz_offset());
+    lv_label_set_text(s_lbl_tz, tzbuf);
+    lv_obj_set_style_text_font(s_lbl_tz, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_tz, COL_ACCENT, 0);
+    lv_obj_align(s_lbl_tz, LV_ALIGN_TOP_LEFT, 134, 134);
+
+    lv_obj_t *b_tzp = create_btn(c_sys, "+", 40, 28, COL_SURFACE_ALT, COL_TEXT, on_tz_nudge, (void *)(intptr_t)1);
+    lv_obj_align(b_tzp, LV_ALIGN_TOP_LEFT, 200, 128);
+
+    s_lbl_ota_info = lv_label_create(c_sys);
+    lv_label_set_text(s_lbl_ota_info, "Checking OTA...");
+    lv_obj_set_style_text_font(s_lbl_ota_info, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_ota_info, COL_MUTED, 0);
+    lv_obj_set_style_text_line_space(s_lbl_ota_info, 3, 0);
+    lv_obj_set_width(s_lbl_ota_info, 310);
+    lv_label_set_long_mode(s_lbl_ota_info, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 162);
+
+    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 38,
+                                   COL_BLUE, COL_BG, on_switch_slot_click, NULL);
+    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -44);
+
+    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 38,
+                                 COL_RED, COL_TEXT, on_reboot_click, NULL);
+    lv_obj_align(b_reb, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    /* Right Bottom: Extra Group (336 x 80) */
+    lv_obj_t *c_ext = create_card(p, "Extra", 336, 80);
+    lv_obj_align(c_ext, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    lv_obj_t *l_bud = lv_label_create(c_ext);
+    lv_label_set_text(l_bud, "Buddy (Bambuddy)");
+    lv_obj_set_style_text_font(l_bud, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(l_bud, COL_TEXT, 0);
+    lv_obj_align(l_bud, LV_ALIGN_BOTTOM_LEFT, 0, -6);
+
+    lv_obj_t *sw_bud = lv_switch_create(c_ext);
+    if (bambuddy_client_is_enabled()) {
+        lv_obj_add_state(sw_bud, LV_STATE_CHECKED);
+    }
+    lv_obj_align(sw_bud, LV_ALIGN_BOTTOM_RIGHT, 0, -2);
+    lv_obj_add_event_cb(sw_bud, on_buddy_toggle, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
 /* ---------------- Public Entrypoint ---------------- */
@@ -763,77 +2271,120 @@ esp_err_t ui_dashboard_init(void)
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Top Status Bar */
+    /* Top Status Bar (800 x 44) */
     lv_obj_t *bar = lv_obj_create(scr);
     lv_obj_set_size(bar, PANDA_LCD_H_RES, 44);
     lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_style_bg_color(bar, COL_SURFACE, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_radius(bar, 0, 0);
-    lv_obj_set_style_pad_hor(bar, 14, 0);
+    lv_obj_set_style_pad_hor(bar, 10, 0);
     lv_obj_set_style_pad_ver(bar, 0, 0);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *lbl_brand = lv_label_create(bar);
-    lv_label_set_text(lbl_brand, PANDA_FW_NAME " v" PANDA_FW_VERSION);
-    lv_obj_set_style_text_font(lbl_brand, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(lbl_brand, COL_ACCENT, 0);
-    lv_obj_align(lbl_brand, LV_ALIGN_LEFT_MID, 0, 0);
+    s_lbl_top_printer = lv_label_create(bar);
+    lv_label_set_text(s_lbl_top_printer, PANDA_FW_NAME);
+    lv_obj_set_style_text_font(s_lbl_top_printer, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_top_printer, COL_ACCENT, 0);
+    lv_obj_set_width(s_lbl_top_printer, 130);
+    lv_label_set_long_mode(s_lbl_top_printer, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_top_printer, LV_ALIGN_LEFT_MID, 0, 0);
 
-    s_lbl_top_sensor = lv_label_create(bar);
-    lv_label_set_text(s_lbl_top_sensor, "Sense: N/A");
-    lv_obj_set_style_text_font(s_lbl_top_sensor, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_top_sensor, COL_TEXT, 0);
-    lv_obj_align(s_lbl_top_sensor, LV_ALIGN_CENTER, -30, 0);
+    s_lbl_top_notif = lv_label_create(bar);
+    lv_label_set_text(s_lbl_top_notif, "");
+    lv_obj_set_style_text_font(s_lbl_top_notif, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_top_notif, COL_MUTED, 0);
+    lv_obj_set_width(s_lbl_top_notif, 180);
+    lv_label_set_long_mode(s_lbl_top_notif, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_add_flag(s_lbl_top_notif, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_lbl_top_notif, on_top_notif_click, LV_EVENT_CLICKED, NULL);
+    lv_obj_align(s_lbl_top_notif, LV_ALIGN_LEFT_MID, 136, 0);
+
+    s_lbl_top_sys = lv_label_create(bar);
+    lv_label_set_text(s_lbl_top_sys, "240M --/--");
+    lv_obj_set_style_text_font(s_lbl_top_sys, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_top_sys, COL_MUTED, 0);
+    lv_obj_align(s_lbl_top_sys, LV_ALIGN_RIGHT_MID, -278, 0);
 
     s_lbl_top_wifi = lv_label_create(bar);
-    lv_label_set_text(s_lbl_top_wifi, LV_SYMBOL_WIFI " Offline");
+    lv_label_set_text(s_lbl_top_wifi, LV_SYMBOL_WIFI " Off");
     lv_obj_set_style_text_font(s_lbl_top_wifi, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_top_wifi, COL_MUTED, 0);
-    lv_obj_align(s_lbl_top_wifi, LV_ALIGN_RIGHT_MID, -88, 0);
+    lv_obj_align(s_lbl_top_wifi, LV_ALIGN_RIGHT_MID, -144, 0);
 
-    s_lbl_top_uptime = lv_label_create(bar);
-    lv_label_set_text(s_lbl_top_uptime, "00:00:00");
-    lv_obj_set_style_text_font(s_lbl_top_uptime, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_top_uptime, COL_MUTED, 0);
-    lv_obj_align(s_lbl_top_uptime, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_lbl_top_clock = lv_label_create(bar);
+    lv_label_set_text(s_lbl_top_clock, "Syncing time...");
+    lv_obj_set_style_text_font(s_lbl_top_clock, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_top_clock, COL_TEXT, 0);
+    lv_obj_align(s_lbl_top_clock, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    /* Main TabView */
-    lv_obj_t *tv = lv_tabview_create(scr, LV_DIR_TOP, 52);
-    lv_obj_set_size(tv, PANDA_LCD_H_RES, PANDA_LCD_V_RES - 44);
-    lv_obj_align(tv, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(tv, COL_BG, 0);
+    /* Left Navigation Rail (96 x 436) */
+    lv_obj_t *rail = lv_obj_create(scr);
+    lv_obj_set_size(rail, 96, PANDA_LCD_V_RES - 44);
+    lv_obj_align(rail, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_set_style_bg_color(rail, COL_SURFACE, 0);
+    lv_obj_set_style_border_width(rail, 0, 0);
+    lv_obj_set_style_radius(rail, 0, 0);
+    lv_obj_set_style_pad_all(rail, 6, 0);
+    lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(rail, 6, 0);
+    lv_obj_clear_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *tab_btns = lv_tabview_get_tab_btns(tv);
-    lv_obj_set_style_bg_color(tab_btns, COL_SURFACE_ALT, 0);
-    lv_obj_set_style_text_color(tab_btns, COL_MUTED, 0);
-    lv_obj_set_style_text_color(tab_btns, COL_ACCENT, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_border_color(tab_btns, COL_ACCENT, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_border_side(tab_btns, LV_BORDER_SIDE_BOTTOM, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_border_width(tab_btns, 3, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_font(tab_btns, &lv_font_montserrat_16, 0);
+    bool buddy_en = bambuddy_client_is_enabled();
+    const char *nav_labels[NUM_PAGES] = {
+        LV_SYMBOL_HOME "\nHome",
+        LV_SYMBOL_SETTINGS "\nControl",
+        LV_SYMBOL_LIST "\nAMS",
+        LV_SYMBOL_EYE_OPEN "\nBuddy",
+        LV_SYMBOL_WIFI "\nPrinters",
+        LV_SYMBOL_EDIT "\nSettings",
+    };
+    lv_coord_t nav_h = buddy_en ? 64 : 78;
+    for (int i = 0; i < NUM_PAGES; i++) {
+        if (i == 3 && !buddy_en) {
+            s_nav_btns[i] = NULL;
+            continue;
+        }
+        s_nav_btns[i] = create_btn(rail, nav_labels[i], 84, nav_h, COL_SURFACE, COL_MUTED,
+                                   on_nav_click, (void *)(intptr_t)i);
+        lv_obj_t *l = lv_obj_get_child(s_nav_btns[i], 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
 
-    lv_obj_t *t_overview = lv_tabview_add_tab(tv, "Overview");
-    lv_obj_t *t_display  = lv_tabview_add_tab(tv, "Display & Touch");
-    lv_obj_t *t_wifi     = lv_tabview_add_tab(tv, "Wi-Fi");
-    lv_obj_t *t_system   = lv_tabview_add_tab(tv, "System");
+    /* Main Content Container (704 x 436) */
+    for (int i = 0; i < NUM_PAGES; i++) {
+        if (i == 3 && !buddy_en) {
+            s_pages[i] = NULL;
+            continue;
+        }
+        s_pages[i] = lv_obj_create(scr);
+        lv_obj_set_size(s_pages[i], PANDA_LCD_H_RES - 96, PANDA_LCD_V_RES - 44);
+        lv_obj_align(s_pages[i], LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+        lv_obj_set_style_bg_color(s_pages[i], COL_BG, 0);
+        lv_obj_set_style_border_width(s_pages[i], 0, 0);
+        lv_obj_set_style_radius(s_pages[i], 0, 0);
+        lv_obj_set_style_pad_all(s_pages[i], 10, 0);
+        lv_obj_clear_flag(s_pages[i], LV_OBJ_FLAG_SCROLLABLE);
+    }
 
-    build_overview_tab(t_overview);
-    build_display_tab(t_display);
-    build_wifi_tab(t_wifi);
-    build_system_tab(t_system);
+    build_home_page(s_pages[0]);
+    build_control_page(s_pages[1]);
+    build_ams_page(s_pages[2]);
+    if (buddy_en) {
+        build_buddy_page(s_pages[3]);
+    }
+    build_printers_page(s_pages[4]);
+    build_settings_page(s_pages[5]);
 
-    /* Sync initial brightness sliders */
+    select_page(0);
     apply_brightness(backlight_get_percent(), false);
 
-    /* 1 Hz UI refresh timer */
-    lv_timer_create(ui_refresh_timer_cb, 1000, NULL);
+    lv_timer_create(ui_refresh_cb, 1000, NULL);
 
     display_lvgl_unlock();
 
-    /* Start background sensor polling task (keeps 85ms I2C wait off the LVGL thread) */
     xTaskCreatePinnedToCore(sensor_poll_task, "aht30_poll", 3072, NULL, 3, NULL, 0);
 
-    ESP_LOGI(TAG, "Starter dashboard UI ready");
+    ESP_LOGI(TAG, "Panda Touch UI v%s ready", PANDA_FW_VERSION);
     return ESP_OK;
 }

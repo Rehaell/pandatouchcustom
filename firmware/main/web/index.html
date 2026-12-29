@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PandaTouch Custom Web UI</title>
+<style>
+:root{
+  --bg:#0e1117;--surface:#181d27;--alt:#222938;--border:#2d3648;
+  --accent:#00ae42;--blue:#38bdf8;--amber:#f59e0b;--red:#ef4444;
+  --text:#f1f5f9;--muted:#94a3b8;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
+header{background:var(--surface);border-bottom:1px solid var(--border);padding:10px 16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.brand{font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px}
+.pill{background:var(--alt);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:13px;color:var(--muted)}
+.pill.ok{color:var(--accent);border-color:var(--accent)}
+.pill.warn{color:var(--amber)}
+.pill.err{color:var(--red)}
+.shell{display:flex;flex:1;min-height:0}
+nav{width:104px;background:var(--surface);border-right:1px solid var(--border);padding:10px 8px;display:flex;flex-direction:column;gap:8px;flex-shrink:0}
+nav button{background:var(--surface);color:var(--muted);border:1px solid transparent;border-radius:8px;padding:12px 6px;font-size:13px;font-weight:600;cursor:pointer;text-align:center;transition:.15s}
+nav button:hover{background:var(--alt);color:var(--text)}
+nav button.active{background:var(--accent);color:var(--bg)}
+main{flex:1;padding:14px;max-width:1100px;width:100%;margin:0 auto}
+.page{display:none}.page.active{display:block}
+.grid2{display:grid;grid-template-columns:1.35fr 1fr;gap:12px;margin-bottom:12px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1.1fr;gap:12px;margin-bottom:12px}
+.grid-eq{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.thumb-box{background:var(--bg);border:1px solid var(--border);border-radius:8px;height:218px;display:flex;align-items:center;justify-content:center;padding:8px;overflow:hidden}
+.thumb-box img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}
+.layer-bar{position:relative;flex:1;height:22px;background:var(--alt);border-radius:6px;overflow:hidden}
+.layer-bar-fill{height:100%;width:0%;background:var(--accent);transition:width .3s}
+.layer-bar-txt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.7)}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px}
+.card h3{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+.btn{background:var(--alt);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;font-weight:600;cursor:pointer}
+.btn:hover{filter:brightness(1.15)}
+.btn.accent{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+.btn.blue{background:var(--blue);color:var(--bg);border-color:var(--blue)}
+.btn.amber{background:var(--amber);color:var(--bg);border-color:var(--amber)}
+.btn.red{background:var(--red);color:#fff;border-color:var(--red)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.between{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ring-wrap{display:flex;align-items:center;gap:18px;margin:10px 0 14px}
+.ring{position:relative;width:118px;height:118px;flex-shrink:0}
+.ring svg{transform:rotate(-90deg);width:118px;height:118px}
+.ring .pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700}
+.stat{font-size:15px;margin:6px 0}
+.muted{color:var(--muted);font-size:13px}
+.spd-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.jog-wrap{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;margin:12px 0}
+.xy-grid{display:grid;grid-template-columns:repeat(3,64px);grid-template-rows:repeat(3,52px);gap:6px;justify-content:center}
+.z-col{display:flex;flex-direction:column;gap:8px}
+.z-col .btn{width:68px;height:78px}
+input[type=range]{width:100%;accent-color:var(--accent);margin:6px 0 12px}
+input[type=text],input[type=number],select{width:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:14px}
+label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px}
+.spool-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px}
+.spool-card.active{border:2px solid var(--accent)}
+.swatch{width:76px;height:76px;border-radius:50%;border:3px solid var(--border)}
+.list-item{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.list-item.active{border-color:var(--accent);background:var(--alt)}
+progress{width:100%;height:16px;margin-top:8px}
+.switch{position:relative;display:inline-block;width:48px;height:26px}
+.switch input{opacity:0;width:0;height:0}
+.slider-sw{position:absolute;inset:0;background:var(--alt);border-radius:26px;cursor:pointer;transition:.2s;border:1px solid var(--border)}
+.slider-sw:before{content:"";position:absolute;height:20px;width:20px;left:2px;bottom:2px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked+.slider-sw{background:var(--accent)}
+.switch input:checked+.slider-sw:before{transform:translateX(22px)}
+#toast{position:fixed;bottom:16px;right:16px;background:var(--alt);border:1px solid var(--accent);color:var(--text);padding:10px 14px;border-radius:8px;font-size:13px;display:none;z-index:99}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;z-index:90;padding:16px}
+.modal-bg.open{display:flex}
+.modal{background:var(--surface);border:2px solid var(--accent);border-radius:12px;padding:18px;max-width:460px;width:100%}
+.modal h3{font-size:16px;color:var(--text);margin-bottom:12px}
+.sw-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:10px 0 14px}
+.sw-btn{height:36px;border-radius:8px;border:2px solid var(--border);cursor:pointer}
+.sw-btn.sel{border:3px solid var(--accent);transform:scale(1.06)}
+.therm-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:6px 0 14px}
+.therm-btn{aspect-ratio:1/1;background:var(--alt);border:1px solid var(--border);border-radius:10px;color:var(--text);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:15px;font-weight:600;padding:8px}
+.therm-btn:hover{filter:brightness(1.15)}
+.therm-btn.noz{border-color:var(--amber)}
+.therm-btn.bed{border-color:var(--blue)}
+.amb-btn{background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:13px;font-weight:600;padding:8px}
+@media(max-width:760px){
+  .shell{flex-direction:column}
+  nav{width:100%;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--border)}
+  nav button{flex:1;padding:10px 8px}
+  .grid2,.grid3,.grid-eq{grid-template-columns:1fr}
+  .grid4{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span id="hdrPrinter">PandaTouch Custom</span>
+    <span id="hdrConn" class="pill">Offline</span>
+    <span id="hdrNotif" class="pill" style="display:none;cursor:pointer" onclick="openNotifModal()" title="Click for details"></span>
+  </div>
+  <div class="row">
+    <span id="hdrSys" class="pill">240M | --/--</span>
+    <span id="hdrWifi" class="pill">Wi-Fi: --</span>
+    <span id="hdrUp" class="pill" style="color:var(--text)">Syncing time...</span>
+  </div>
+</header>
+
+<div class="shell">
+  <nav>
+    <button id="nav-home" class="active" onclick="showPage('home',this)">Home</button>
+    <button id="nav-control" onclick="showPage('control',this)">Control</button>
+    <button id="nav-ams" onclick="showPage('ams',this)">AMS</button>
+    <button id="nav-buddy" onclick="showPage('buddy',this)">Buddy</button>
+    <button id="nav-printers" onclick="showPage('printers',this)">Printers</button>
+    <button id="nav-settings" onclick="showPage('settings',this)">Settings &amp; OTA</button>
+  </nav>
+
+  <main>
+    <!-- HOME -->
+    <section id="page-home" class="page active">
+      <div class="grid3">
+        <div class="card">
+          <h3><span>Print Status</span><span id="jobState" class="pill">OFFLINE</span></h3>
+          <div id="jobName" style="font-size:15px;font-weight:600;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">No Active Print</div>
+          <div class="layer-bar" style="height:26px;margin-bottom:12px">
+            <div id="jobBarFill" class="layer-bar-fill"></div>
+            <span id="jobPct" class="layer-bar-txt" style="font-size:14px">0%</span>
+          </div>
+          <div id="jobStart" class="stat" style="font-size:14px">Start: --:--</div>
+          <div id="jobLayers" class="stat" style="font-size:14px">Layer: 0 / 0</div>
+          <div id="jobEta" class="stat" style="font-size:14px">ETA 0h00m at --h--m</div>
+          <div class="row" style="margin-top:16px">
+            <button id="btnPause" class="btn amber" style="flex:1;padding:16px 8px;font-size:15px" onclick="togglePause()">Pause</button>
+            <button class="btn red" style="flex:1;padding:16px 8px;font-size:15px" onclick="confirmStop()">Stop</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Current Layer</h3>
+          <div class="thumb-box">
+            <img id="jobThumb" src="/api/idle.png" alt="Current layer">
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Thermals &amp; Light</h3>
+          <div class="therm-grid" style="margin-bottom:8px">
+            <button class="therm-btn noz" style="aspect-ratio:auto;height:86px" onclick="showPage('control',document.getElementById('nav-control'))">
+              <span class="muted">Nozzle</span>
+              <strong id="homeNoz">--.- &deg;C</strong>
+              <span id="homeNozTgt" class="muted">/ -- &deg;C</span>
+            </button>
+            <button class="therm-btn bed" style="aspect-ratio:auto;height:86px" onclick="showPage('control',document.getElementById('nav-control'))">
+              <span class="muted">Heatbed</span>
+              <strong id="homeBed">--.- &deg;C</strong>
+              <span id="homeBedTgt" class="muted">/ -- &deg;C</span>
+            </button>
+          </div>
+          <div class="therm-grid" style="margin:0 0 10px">
+            <div class="amb-btn"><span class="muted">Ambient</span><strong id="homeAmbTemp">--.- &deg;C</strong></div>
+            <div class="amb-btn"><span class="muted">Humidity</span><strong id="homeAmbHum" style="color:var(--blue)">--.- %</strong></div>
+          </div>
+          <div class="between stat" style="margin-top:14px">
+            <span>Chamber Light</span>
+            <label class="switch" style="margin:0"><input id="swLight" type="checkbox" onchange="sendCmd({cmd:'light',on:this.checked})"><span class="slider-sw"></span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-eq">
+        <div class="card">
+          <h3>Filaments</h3>
+          <div id="homeFilaments" style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px"></div>
+        </div>
+        <div class="card">
+          <h3>Print Speed</h3>
+          <div class="spd-row">
+            <button id="spd1" class="btn" style="padding:14px 8px" onclick="sendCmd({cmd:'speed',level:1})">Silent</button>
+            <button id="spd2" class="btn" style="padding:14px 8px" onclick="sendCmd({cmd:'speed',level:2})">Normal</button>
+            <button id="spd3" class="btn" style="padding:14px 8px" onclick="sendCmd({cmd:'speed',level:3})">Fast</button>
+            <button id="spd4" class="btn" style="padding:14px 8px" onclick="sendCmd({cmd:'speed',level:4})">Faster</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONTROL -->
+    <section id="page-control" class="page">
+      <div class="grid-eq">
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div class="card">
+            <h3>Toolhead</h3>
+            <div class="row" style="justify-content:center">
+              <button id="step1" class="btn" onclick="setStep(1)">1 mm</button>
+              <button id="step10" class="btn accent" onclick="setStep(10)">10 mm</button>
+              <button id="step50" class="btn" onclick="setStep(50)">50 mm</button>
+            </div>
+            <div class="jog-wrap">
+              <div class="xy-grid">
+                <div></div>
+                <button class="btn" onclick="jog('Y',1)">Y+</button>
+                <div></div>
+                <button class="btn" onclick="jog('X',-1)">X-</button>
+                <button class="btn accent" onclick="sendCmd({cmd:'home'})">HOME</button>
+                <button class="btn" onclick="jog('X',1)">X+</button>
+                <div></div>
+                <button class="btn" onclick="jog('Y',-1)">Y-</button>
+                <div></div>
+              </div>
+              <div class="z-col">
+                <button class="btn" onclick="jog('Z',1)">Z+</button>
+                <button class="btn" onclick="jog('Z',-1)">Z-</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Extruder</h3>
+            <div class="row" style="justify-content:space-between">
+              <button class="btn" style="flex:1" onclick="sendCmd({cmd:'extrude',dist:-10})">Retract -10 mm</button>
+              <button class="btn blue" style="flex:1" onclick="sendCmd({cmd:'extrude',dist:10})">Extrude +10 mm</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div class="card">
+            <h3>Heaters</h3>
+            <div class="between" style="margin:8px 0 16px;flex-wrap:wrap">
+              <div class="row" style="min-width:128px;gap:8px">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="flex-shrink:0">
+                  <rect x="9" y="1" width="6" height="3" fill="#f59e0b"/>
+                  <rect x="4" y="4" width="16" height="4" rx="1" fill="#f59e0b"/>
+                  <rect x="6" y="8" width="12" height="2" fill="#d97706"/>
+                  <polygon points="5,10 19,10 14,19 10,19" fill="#f59e0b"/>
+                  <rect x="11" y="19" width="2" height="2" fill="#f59e0b"/>
+                  <path d="M6 23h12" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <div><div class="muted">Nozzle</div><strong id="ctrlNoz" style="color:var(--amber)">-- / -- &deg;C</strong></div>
+              </div>
+              <div class="row">
+                <button class="btn" onclick="nudgeTemp('nozzle',-10)">-10</button>
+                <button class="btn" onclick="nudgeTemp('nozzle',10)">+10</button>
+                <input id="inNoz" type="number" min="0" max="300" placeholder="Target" style="width:76px">
+                <button class="btn accent" onclick="setTempInput('nozzle','inNoz')">Set</button>
+                <button class="btn red" onclick="sendCmd({cmd:'nozzle',temp:0})">Off</button>
+              </div>
+            </div>
+
+            <div class="between" style="margin:8px 0 4px;flex-wrap:wrap">
+              <div class="row" style="min-width:128px;gap:8px">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="flex-shrink:0">
+                  <path d="M7 10c-1.5-2 1.5-3.5 0-5.5M12 10c-1.5-2 1.5-3.5 0-5.5M17 10c-1.5-2 1.5-3.5 0-5.5" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+                  <rect x="2" y="13" width="20" height="4" rx="1.5" fill="#38bdf8"/>
+                  <rect x="5" y="17" width="3" height="4" rx=".5" fill="#38bdf8"/>
+                  <rect x="16" y="17" width="3" height="4" rx=".5" fill="#38bdf8"/>
+                </svg>
+                <div><div class="muted">Heatbed</div><strong id="ctrlBed" style="color:var(--blue)">-- / -- &deg;C</strong></div>
+              </div>
+              <div class="row">
+                <button class="btn" onclick="nudgeTemp('bed',-10)">-10</button>
+                <button class="btn" onclick="nudgeTemp('bed',10)">+10</button>
+                <input id="inBed" type="number" min="0" max="120" placeholder="Target" style="width:76px">
+                <button class="btn accent" onclick="setTempInput('bed','inBed')">Set</button>
+                <button class="btn red" onclick="sendCmd({cmd:'bed',temp:0})">Off</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Fans</h3>
+            <div class="between"><span>Part Fan (P1)</span><strong id="lblFan1" style="color:var(--blue)">0%</strong></div>
+            <div class="row" style="gap:10px;margin:4px 0 12px">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="flex-shrink:0"><circle cx="12" cy="12" r="10" stroke="#38bdf8" stroke-width="1.8"/><circle cx="12" cy="12" r="2.3" fill="#38bdf8"/><path d="M12 10C10 6 13 3 16 5c2 1.5.5 4.5-2 5.5M14 12c4-2 7 1 5 4-1.5 2-4.5.5-5.5-2M12 14c2 4-1 7-4 5-2-1.5-.5-4.5 2-5.5M10 12c-4 2-7-1-5-4 1.5-2 4.5-.5 5.5 2" fill="#38bdf8"/></svg>
+              <input id="slFan1" type="range" min="0" max="100" value="0" style="flex:1;margin:0" oninput="document.getElementById('lblFan1').textContent=this.value+'%'" onchange="sendCmd({cmd:'fan',id:1,pct:parseInt(this.value)})">
+            </div>
+
+            <div class="between"><span>Aux Fan (P2)</span><strong id="lblFan2" style="color:var(--blue)">0%</strong></div>
+            <div class="row" style="gap:10px;margin:4px 0 12px">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="flex-shrink:0"><circle cx="12" cy="12" r="10" stroke="#38bdf8" stroke-width="1.8"/><circle cx="12" cy="12" r="2.3" fill="#38bdf8"/><path d="M12 10C10 6 13 3 16 5c2 1.5.5 4.5-2 5.5M14 12c4-2 7 1 5 4-1.5 2-4.5.5-5.5-2M12 14c2 4-1 7-4 5-2-1.5-.5-4.5 2-5.5M10 12c-4 2-7-1-5-4 1.5-2 4.5-.5 5.5 2" fill="#38bdf8"/></svg>
+              <input id="slFan2" type="range" min="0" max="100" value="0" style="flex:1;margin:0" oninput="document.getElementById('lblFan2').textContent=this.value+'%'" onchange="sendCmd({cmd:'fan',id:2,pct:parseInt(this.value)})">
+            </div>
+
+            <div class="between"><span>Chamber Fan (P3)</span><strong id="lblFan3" style="color:var(--blue)">0%</strong></div>
+            <div class="row" style="gap:10px;margin:4px 0 4px">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="flex-shrink:0"><circle cx="12" cy="12" r="10" stroke="#38bdf8" stroke-width="1.8"/><circle cx="12" cy="12" r="2.3" fill="#38bdf8"/><path d="M12 10C10 6 13 3 16 5c2 1.5.5 4.5-2 5.5M14 12c4-2 7 1 5 4-1.5 2-4.5.5-5.5-2M12 14c2 4-1 7-4 5-2-1.5-.5-4.5 2-5.5M10 12c-4 2-7-1-5-4 1.5-2 4.5-.5 5.5 2" fill="#38bdf8"/></svg>
+              <input id="slFan3" type="range" min="0" max="100" value="0" style="flex:1;margin:0" oninput="document.getElementById('lblFan3').textContent=this.value+'%'" onchange="sendCmd({cmd:'fan',id:3,pct:parseInt(this.value)})">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AMS -->
+    <section id="page-ams" class="page">
+      <div class="card between" style="margin-bottom:12px">
+        <strong id="amsHdr">AMS 1</strong>
+        <button class="btn red" onclick="sendCmd({cmd:'ams_unload'})">Unload Filament</button>
+      </div>
+      <div id="amsGrid" class="grid4"></div>
+      <div class="card between" style="cursor:pointer" onclick="openFilModal(255,254)">
+        <div class="row">
+          <div id="extSwatch" class="swatch" style="width:32px;height:32px;border-width:2px"></div>
+          <strong id="extSpool">External Spool: Not configured</strong>
+        </div>
+        <div class="row" onclick="event.stopPropagation()">
+          <button class="btn accent" onclick="loadExtSpool()">Load Ext</button>
+          <button class="btn red" onclick="sendCmd({cmd:'ams_unload'})">Unload Ext</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- BUDDY (BAMBUDDY) -->
+    <section id="page-buddy" class="page">
+      <div class="card between" style="margin-bottom:12px">
+        <div class="row">
+          <strong style="font-size:16px">Bambuddy</strong>
+          <span id="buddyBadge" class="pill">Not Configured</span>
+          <span id="buddyHost" class="muted"></span>
+        </div>
+        <div class="row">
+          <button class="btn" onclick="sendCmd({cmd:'refresh_bambuddy'})" title="Refresh">&#x21BB; Refresh</button>
+          <button class="btn accent" onclick="openBuddyModal()" title="Configure Bambuddy">&#x2699;</button>
+        </div>
+      </div>
+      <div class="grid-eq">
+        <div class="card">
+          <h3>Fleet Stats</h3>
+          <div id="buddyStats" class="stat" style="white-space:pre-line">Not configured</div>
+        </div>
+        <div class="card">
+          <h3>Bambuddy Printers</h3>
+          <div id="buddyPrinters" class="muted">--</div>
+        </div>
+      </div>
+      <div class="grid-eq">
+        <div class="card">
+          <h3>Print Queue</h3>
+          <div id="buddyQueue" class="muted">--</div>
+        </div>
+        <div class="card">
+          <h3>Recent Archives</h3>
+          <div id="buddyArchives" class="muted">--</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRINTERS -->
+    <section id="page-printers" class="page">
+      <div class="grid-eq">
+        <div class="card">
+          <h3>Saved Printers</h3>
+          <div id="savedList"></div>
+          <h3 style="margin-top:14px">LAN Auto-Discovery (SSDP)</h3>
+          <div id="discList" class="muted">Listening on UDP 2021...</div>
+        </div>
+        <div class="card">
+          <h3>Add / Edit Bambu LAN Printer</h3>
+          <label>Slot</label>
+          <select id="pSlot"><option value="0">Slot 1</option><option value="1">Slot 2</option><option value="2">Slot 3</option><option value="3">Slot 4</option></select>
+          <label>Printer Name</label>
+          <input id="pName" type="text" placeholder="e.g. P1S / X1C">
+          <label>Printer IP</label>
+          <input id="pIp" type="text" placeholder="192.168.1.50">
+          <label>Serial Number (15 chars)</label>
+          <input id="pSerial" type="text" placeholder="01P00A...">
+          <label>LAN Access Code (8 chars)</label>
+          <input id="pCode" type="text" placeholder="12345678">
+          <div class="row" style="margin-top:12px">
+            <button class="btn accent" onclick="savePrinter()">Save &amp; Connect</button>
+            <button class="btn red" onclick="clearPrinter()">Clear Slot</button>
+          </div>
+          <div id="pMsg" class="muted" style="margin-top:8px"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTINGS & OTA -->
+    <section id="page-settings" class="page">
+      <div class="grid-eq">
+        <div class="card">
+          <h3>Display &amp; Device</h3>
+          <div class="between"><span>Backlight Brightness</span><strong id="lblBl" style="color:var(--accent)">80%</strong></div>
+          <input id="slBl" type="range" min="5" max="100" value="80" oninput="document.getElementById('lblBl').textContent=this.value+'%'" onchange="sendCmd({cmd:'backlight',pct:parseInt(this.value)})">
+          <div class="stat" style="margin-top:10px" id="sysCpu">CPU: ESP32-S3</div>
+          <div class="muted" id="sysMem" style="margin-bottom:10px">SRAM / PSRAM: --</div>
+          <div class="between" style="margin-bottom:10px">
+            <span class="muted">Clock Timezone: <strong id="lblTz" style="color:var(--accent)">UTC+0</strong></span>
+            <button class="btn" onclick="syncBrowserTz()">Sync Browser TZ</button>
+          </div>
+          <div class="stat">Running: <code id="otaRun">--</code></div>
+          <div class="stat">Other Slot: <code id="otaOther">--</code></div>
+          <div class="row" style="margin-top:14px">
+            <button id="btnSwitch" class="btn blue" onclick="switchSlot()">Boot Other OTA Slot</button>
+            <button class="btn red" onclick="if(confirm('Reboot Panda Touch?'))sendCmd({cmd:'reboot'})">Reboot</button>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="card" style="padding:12px 14px">
+            <h3 style="margin-bottom:6px">Firmware OTA Upload (.bin) <code id="otaCurVer" style="color:var(--accent);text-transform:none;font-size:12px">--</code></h3>
+            <p class="muted" style="margin-bottom:8px;font-size:12px">Flashes the inactive OTA slot and reboots automatically.</p>
+            <div class="row" style="margin-bottom:6px">
+              <input id="otaFile" type="file" accept=".bin" style="color:var(--text);flex:1;min-width:0;font-size:12px">
+              <button id="btnOta" class="btn accent" style="padding:7px 12px" onclick="uploadOta()">Flash via OTA</button>
+            </div>
+            <progress id="otaProg" value="0" max="100" style="height:10px"></progress>
+            <div id="otaMsg" class="muted" style="margin-top:4px;font-size:12px"></div>
+          </div>
+          <div class="card" style="flex:1;display:flex;flex-direction:column;justify-content:center">
+            <h3>Extra</h3>
+            <div class="between">
+              <div>
+                <strong>Buddy</strong>
+                <div class="muted" style="font-size:12px">Enable Bambuddy screen &amp; integration. Disabling reboots and unloads Bambuddy to save RAM and increase speed.</div>
+              </div>
+              <label class="switch" style="margin:0;flex-shrink:0"><input id="swBuddy" type="checkbox" onchange="toggleBuddy(this.checked)"><span class="slider-sw"></span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast"></div>
+
+<!-- Filament Type & Color Modal -->
+<div id="filModal" class="modal-bg" onclick="if(event.target===this)closeModal('filModal')">
+  <div class="modal">
+    <h3 id="filTitle">Edit Filament</h3>
+    <label>Material</label>
+    <div id="filMats" class="grid4" style="margin-bottom:10px"></div>
+    <label>Color</label>
+    <div id="filCols" class="sw-grid"></div>
+    <div class="between" style="margin-bottom:14px">
+      <span class="muted">Custom Color:</span>
+      <input id="filCustom" type="color" value="#ffffff" style="width:64px;height:32px;border:0;background:none;cursor:pointer" oninput="selFilColor(this.value)">
+    </div>
+    <div class="between">
+      <button class="btn" onclick="closeModal('filModal')">Cancel</button>
+      <button class="btn accent" onclick="applyFilament()">Apply</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bambuddy Config Modal -->
+<div id="buddyModal" class="modal-bg" onclick="if(event.target===this)closeModal('buddyModal')">
+  <div class="modal">
+    <h3>&#x2699; Bambuddy Configuration</h3>
+    <label>Bambuddy IP / Host</label>
+    <input id="bHost" type="text" placeholder="e.g. 192.168.1.50:8000">
+    <label>API Key (X-API-Key)</label>
+    <input id="bKey" type="text" placeholder="bb_your_api_key_here">
+    <p class="muted" style="color:var(--amber);margin:6px 0 14px">Note: It is much easier to configure the Bambuddy IP and API key here in the Web UI than on the touchscreen.</p>
+    <div class="between">
+      <button class="btn" onclick="closeModal('buddyModal')">Cancel</button>
+      <button class="btn accent" onclick="saveBuddy()">Save &amp; Sync</button>
+    </div>
+  </div>
+</div>
+
+<!-- Notification Detail Modal -->
+<div id="notifModal" class="modal-bg" onclick="if(event.target===this)closeModal('notifModal')">
+  <div class="modal" id="notifBox">
+    <h3 id="notifTitle">Printer Notification</h3>
+    <div id="notifCode" style="color:var(--amber);font-weight:700;margin-bottom:10px"></div>
+    <p id="notifDetail" style="line-height:1.5;margin-bottom:16px"></p>
+    <div class="between">
+      <button class="btn red" onclick="clearPrinterError()">Clear Error</button>
+      <button class="btn" onclick="closeModal('notifModal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let S = null;
+let jogStep = 10;
+let lastThumbVer = -1;
+let autoTimeSynced = false;
+
+function syncBrowserTz(){
+  const off = Math.round(-new Date().getTimezoneOffset() / 60);
+  const epoch = Math.floor(Date.now() / 1000);
+  sendCmd({cmd:'set_time', epoch, offset:off});
+}
+
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(window._tt);
+  window._tt = setTimeout(()=> t.style.display = 'none', 2500);
+}
+
+function showPage(id, btn){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b=>b.classList.remove('active'));
+  document.getElementById('page-'+id).classList.add('active');
+  if(btn) btn.classList.add('active');
+}
+
+async function sendCmd(obj){
+  try{
+    const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
+    const txt = await r.text();
+    if(!r.ok) toast('Error: '+txt);
+    else toast(txt || 'OK');
+    setTimeout(pollState, 350);
+  }catch(e){ toast('Request failed'); }
+}
+
+function togglePause(){
+  if(!S) return;
+  sendCmd({cmd: S.printer.gcode_state === 'PAUSE' ? 'resume' : 'pause'});
+}
+function confirmStop(){
+  if(confirm('Stop the current print job?')) sendCmd({cmd:'stop'});
+}
+function preheat(noz, bed){
+  sendCmd({cmd:'nozzle',temp:noz});
+  setTimeout(()=>sendCmd({cmd:'bed',temp:bed}), 150);
+}
+function setStep(mm){
+  jogStep = mm;
+  [1,10,50].forEach(v=>{
+    const b = document.getElementById('step'+v);
+    b.className = v===mm ? 'btn accent' : 'btn';
+  });
+}
+function jog(axis, dir){ sendCmd({cmd:'jog',axis,dist:dir*jogStep}); }
+function nudgeTemp(which, delta){
+  if(!S) return;
+  const cur = which==='nozzle' ? Math.round(S.printer.nozzle_target) : Math.round(S.printer.bed_target);
+  const next = Math.max(0, Math.min(which==='nozzle'?300:120, cur + delta));
+  sendCmd({cmd:which, temp:next});
+}
+function setTempInput(which, id){
+  const v = parseInt(document.getElementById(id).value);
+  if(isNaN(v)) return;
+  sendCmd({cmd:which, temp:v});
+}
+function loadExtSpool(){
+  const t = (S && S.printer && S.printer.vt_tray && S.printer.vt_tray.temp_max >= 180) ? S.printer.vt_tray.temp_max : 220;
+  sendCmd({cmd:'ams_load', slot:254, temp:t});
+}
+const FIL_MATS = ['PLA','PETG','ABS','ASA','TPU','PA-CF','PC','PVA'];
+const FIL_COLS = ['#FFFFFF','#161616','#8E9089','#C12E1F','#FF6A13','#F4EE2A','#00AE42','#00B1B7','#0A2989','#5E43B7','#F55A74','#7D4E2D'];
+let filCtx = {ams_id:0, tray_id:0, mat:'PLA', color:'#FFFFFF'};
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+function selFilMat(m){ filCtx.mat = m; renderFilModal(); }
+function selFilColor(c){ filCtx.color = c.toUpperCase(); document.getElementById('filCustom').value = c; renderFilModal(); }
+function renderFilModal(){
+  document.getElementById('filMats').innerHTML = FIL_MATS.map(m=>`<button class="btn ${filCtx.mat===m?'accent':''}" onclick="selFilMat('${m}')">${m}</button>`).join('');
+  document.getElementById('filCols').innerHTML = FIL_COLS.map(c=>`<div class="sw-btn ${filCtx.color===c?'sel':''}" style="background:${c}" onclick="selFilColor('${c}')"></div>`).join('');
+}
+function openFilModal(ams_id, tray_id){
+  filCtx.ams_id = ams_id; filCtx.tray_id = tray_id;
+  document.getElementById('filTitle').textContent = tray_id===254 ? 'External Spool — Type & Color' : ('AMS Slot A'+(tray_id+1)+' — Type & Color');
+  const tr = S && S.printer ? (tray_id===254 ? S.printer.vt_tray : S.printer.ams.trays[tray_id]) : null;
+  filCtx.mat = (tr && tr.present && FIL_MATS.includes(tr.material)) ? tr.material : 'PLA';
+  filCtx.color = (tr && tr.color) ? ('#'+tr.color.toUpperCase()) : '#FFFFFF';
+  document.getElementById('filCustom').value = filCtx.color;
+  renderFilModal();
+  document.getElementById('filModal').classList.add('open');
+}
+function applyFilament(){
+  sendCmd({cmd:'ams_set_filament', ams_id:filCtx.ams_id, tray_id:filCtx.tray_id, type:filCtx.mat, color:filCtx.color.replace('#','')});
+  closeModal('filModal');
+}
+function openNotifModal(){
+  if(!S || !S.printer || !S.printer.notification) return;
+  const p = S.printer;
+  document.getElementById('notifTitle').textContent = p.notif_level >= 2 ? '\u26A0 Printer Alert' : 'Printer Notification';
+  document.getElementById('notifBox').style.borderColor = p.notif_level >= 2 ? 'var(--red)' : 'var(--blue)';
+  document.getElementById('notifCode').textContent = p.notif_code || p.notification;
+  document.getElementById('notifDetail').textContent = p.notif_detail || p.notification;
+  document.getElementById('notifModal').classList.add('open');
+}
+function clearPrinterError(){
+  sendCmd({cmd:'clear_error'});
+  closeModal('notifModal');
+}
+function openBuddyModal(){
+  if(S && S.bambuddy){
+    document.getElementById('bHost').value = S.bambuddy.host || '';
+    document.getElementById('bKey').value = '';
+    document.getElementById('bKey').placeholder = S.bambuddy.has_key ? '(saved - leave blank to keep)' : 'bb_your_api_key_here';
+  }
+  document.getElementById('buddyModal').classList.add('open');
+}
+function saveBuddy(){
+  const host = document.getElementById('bHost').value.trim();
+  const api_key = document.getElementById('bKey').value.trim();
+  sendCmd({cmd:'set_bambuddy', host, api_key});
+  closeModal('buddyModal');
+}
+function toggleBuddy(en){
+  sendCmd({cmd:'set_buddy_enabled', enabled:en});
+}
+function deletePrinterSlot(slot){
+  if(confirm('Delete saved printer in Slot '+(slot+1)+'?')) sendCmd({cmd:'delete_printer', slot});
+}
+function prefillPrinter(name, ip, serial, code, slot){
+  if(slot !== undefined) document.getElementById('pSlot').value = String(slot);
+  document.getElementById('pName').value = name || '';
+  document.getElementById('pIp').value = ip || '';
+  document.getElementById('pSerial').value = serial || '';
+  if(code !== undefined) document.getElementById('pCode').value = code || '';
+}
+async function savePrinter(){
+  const d = {
+    slot: parseInt(document.getElementById('pSlot').value),
+    name: document.getElementById('pName').value.trim(),
+    ip: document.getElementById('pIp').value.trim(),
+    serial: document.getElementById('pSerial').value.trim(),
+    access_code: document.getElementById('pCode').value.trim()
+  };
+  const r = await fetch('/printers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+  const t = await r.text();
+  document.getElementById('pMsg').textContent = t;
+  toast(t);
+  pollState();
+}
+function clearPrinter(){
+  const slot = parseInt(document.getElementById('pSlot').value);
+  if(confirm('Clear Slot '+(slot+1)+'?')) sendCmd({cmd:'delete_printer',slot});
+}
+function switchSlot(){
+  if(!confirm('Reboot into the other OTA slot?')) return;
+  fetch('/switch-slot',{method:'POST'}).then(r=>r.text()).then(t=>toast(t));
+}
+function uploadOta(){
+  const f = document.getElementById('otaFile').files[0];
+  if(!f){ alert('Select a .bin file first.'); return; }
+  const b=document.getElementById('btnOta'), p=document.getElementById('otaProg'), m=document.getElementById('otaMsg');
+  b.disabled=true; m.textContent='Uploading '+f.name+' ('+f.size+' bytes)...';
+  const x = new XMLHttpRequest();
+  x.open('POST','/ota',true);
+  x.upload.onprogress = e => { if(e.lengthComputable){ const pct=Math.round(e.loaded*100/e.total); p.value=pct; m.textContent='Flashing: '+pct+'%'; }};
+  x.onload = () => { b.disabled=false; m.textContent=x.responseText; toast(x.responseText); };
+  x.onerror = () => { b.disabled=false; m.textContent='Upload error'; };
+  x.send(f);
+}
+
+function render(d){
+  S = d;
+  /* Header */
+  const activeP = d.printers[d.active_slot];
+  document.getElementById('hdrPrinter').textContent = (activeP && activeP.configured) ? activeP.name : ('PandaTouch v'+d.fw_version);
+  const hc = document.getElementById('hdrConn');
+  hc.textContent = d.printer.conn;
+  hc.className = 'pill ' + (d.printer.conn==='Online'?'ok':(d.printer.conn==='Connecting'?'warn':'err'));
+  const hn = document.getElementById('hdrNotif');
+  if(d.printer.notification){
+    hn.style.display = 'inline-block';
+    hn.textContent = (d.printer.notif_level >= 2 ? '\u26A0 ' : '\u2022 ') + d.printer.notification;
+    hn.className = 'pill ' + (d.printer.notif_level >= 2 ? 'err' : 'warn');
+  } else {
+    hn.style.display = 'none';
+  }
+  document.getElementById('hdrWifi').textContent = d.wifi.ip ? ('Wi-Fi: '+d.wifi.ip+' ('+d.wifi.rssi+' dBm)') : 'Wi-Fi: Offline';
+  document.getElementById('hdrUp').textContent = d.clock || 'Syncing time...';
+  if(!d.time_synced && !autoTimeSynced){
+    autoTimeSynced = true;
+    const off = Math.round(-new Date().getTimezoneOffset() / 60);
+    fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'set_time',epoch:Math.floor(Date.now()/1000),offset:off})});
+  }
+  if(d.sys){
+    document.getElementById('hdrSys').textContent = d.sys.cpu_mhz+'MHz | '+d.sys.sram_free_kb+'K / '+(d.sys.psram_free_kb/1024).toFixed(1)+'M';
+  }
+  if(d.sense && d.sense.valid){
+    document.getElementById('homeAmbTemp').textContent = d.sense.temp.toFixed(1)+' \u00B0C';
+    document.getElementById('homeAmbHum').textContent  = d.sense.hum.toFixed(1)+' %';
+  } else {
+    document.getElementById('homeAmbTemp').textContent = '--.- \u00B0C';
+    document.getElementById('homeAmbHum').textContent  = '--.- %';
+  }
+
+  /* Current Layer image (or chibi cyberpunk panda when idle/finished) */
+  const isPrinting = (d.printer.gcode_state === 'RUNNING' || d.printer.gcode_state === 'PAUSE' || d.printer.gcode_state === 'PREPARE');
+  const img = document.getElementById('jobThumb');
+  if(!isPrinting){
+    if(lastThumbVer !== -2){
+      lastThumbVer = -2;
+      img.src = '/api/idle.png';
+    }
+  } else {
+    if(d.thumb && d.thumb.ready){
+      if(d.thumb.ver !== lastThumbVer){
+        lastThumbVer = d.thumb.ver;
+        img.src = '/api/thumbnail.png?v=' + d.thumb.ver;
+      }
+    } else if(lastThumbVer !== -2){
+      lastThumbVer = -2;
+      img.src = '/api/idle.png';
+    }
+  }
+
+  /* Home */
+  const p = d.printer;
+  document.getElementById('jobName').textContent = p.subtask_name || 'No Active Print';
+  const js = document.getElementById('jobState');
+  js.textContent = p.gcode_state || 'OFFLINE';
+  js.className = 'pill ' + (p.gcode_state==='RUNNING'?'ok':(p.gcode_state==='PAUSE'?'warn':(p.gcode_state==='FAILED'?'err':'')));
+  document.getElementById('jobPct').textContent = p.progress_pct + '%';
+  document.getElementById('jobBarFill').style.width = Math.max(0, Math.min(100, p.progress_pct)) + '%';
+  document.getElementById('jobStart').textContent = 'Start: ' + (p.start_time || '--:--');
+  document.getElementById('jobLayers').textContent = 'Layer: ' + p.layer_num + ' / ' + p.total_layers;
+  document.getElementById('jobEta').textContent = 'ETA ' + Math.floor(p.remaining_min/60) + 'h' + String(p.remaining_min%60).padStart(2,'0') + 'm at ' + (p.finish_time || '--h--m');
+  document.getElementById('btnPause').textContent = p.gcode_state==='PAUSE' ? 'Resume' : 'Pause';
+  [1,2,3,4].forEach(i=> document.getElementById('spd'+i).className = p.speed_level===i ? 'btn accent' : 'btn');
+
+  document.getElementById('homeNoz').textContent = p.nozzle_temp.toFixed(1)+' \u00B0C';
+  document.getElementById('homeNozTgt').textContent = '/ '+p.nozzle_target.toFixed(0)+' \u00B0C';
+  document.getElementById('homeBed').textContent = p.bed_temp.toFixed(1)+' \u00B0C';
+  document.getElementById('homeBedTgt').textContent = '/ '+p.bed_target.toFixed(0)+' \u00B0C';
+  document.getElementById('ctrlNoz').textContent = p.nozzle_temp.toFixed(1)+' / '+p.nozzle_target.toFixed(0)+' \u00B0C';
+  document.getElementById('ctrlBed').textContent = p.bed_temp.toFixed(1)+' / '+p.bed_target.toFixed(0)+' \u00B0C';
+  document.getElementById('swLight').checked = !!p.chamber_light;
+
+  /* Fans (skip if actively dragging) */
+  [['slFan1','lblFan1',p.part_fan],['slFan2','lblFan2',p.aux_fan],['slFan3','lblFan3',p.chamber_fan]].forEach(([sid,lid,val])=>{
+    const el = document.getElementById(sid);
+    if(document.activeElement !== el){ el.value = val; document.getElementById(lid).textContent = val+'%'; }
+  });
+
+  /* Home Filaments card (A1..A4 + Ext) */
+  const hf = document.getElementById('homeFilaments');
+  if(hf){
+    const slots = [
+      ...p.ams.trays.map((t,i)=>({lbl:'A'+(i+1), present:t.present, color:t.color, mat:t.material, active:p.active_tray===i})),
+      {lbl:'Ext', present:p.vt_tray.present, color:p.vt_tray.color, mat:p.vt_tray.material, active:p.active_tray===254}
+    ];
+    hf.innerHTML = slots.map(s=>{
+      const fill = s.present ? ('#'+s.color) : '#222938';
+      const bdr  = s.active ? '2px solid var(--accent)' : '1px solid var(--border)';
+      return `<button class="btn" style="padding:6px 4px;display:flex;flex-direction:column;align-items:center;gap:4px;border:${bdr}" onclick="showPage('ams')">
+        <span class="muted" style="font-size:11px">${s.lbl}</span>
+        <svg width="30" height="30" viewBox="0 0 36 36">
+          <circle cx="18" cy="18" r="15" fill="${fill}" stroke="#475569" stroke-width="2"/>
+          <circle cx="18" cy="18" r="5" fill="#181d27" stroke="#475569" stroke-width="1.5"/>
+        </svg>
+        <span style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${s.present && s.mat ? s.mat : '--'}</span>
+      </button>`;
+    }).join('');
+  }
+
+  /* AMS */
+  document.getElementById('amsHdr').textContent = p.ams.present ? ('AMS 1  |  Humidity: '+p.ams.humidity+'/5  |  Temp: '+p.ams.temp.toFixed(1)+' \u00B0C') : 'AMS 1 (No AMS telemetry)';
+  const ag = document.getElementById('amsGrid');
+  ag.innerHTML = p.ams.trays.map((t,i)=>`
+    <div class="spool-card ${p.active_tray===i?'active':''}" style="cursor:pointer" onclick="openFilModal(0,${i})">
+      <div class="muted">Slot A${i+1}${p.active_tray===i?' (ACTIVE)':''}</div>
+      <div class="swatch" style="background:${t.present?'#'+t.color:'#222938'}"></div>
+      <strong>${t.present?t.material:'Empty'}</strong>
+      <div class="muted">${t.present && t.remain>=0 ? t.remain+'%' : '--'}</div>
+      <button class="btn accent" style="width:100%" onclick="event.stopPropagation();sendCmd({cmd:'ams_load',slot:${i},temp:${t.temp_max||220}})">Load</button>
+    </div>`).join('');
+  document.getElementById('extSwatch').style.background = p.vt_tray.present ? ('#'+p.vt_tray.color) : '#222938';
+  document.getElementById('extSpool').textContent = p.vt_tray.present
+    ? ('External Spool: '+p.vt_tray.material+' ('+p.vt_tray.temp_min+'-'+p.vt_tray.temp_max+' \u00B0C)'+(p.active_tray===254?' [ACTIVE]':''))
+    : 'External Spool: Not configured';
+
+  /* Printers */
+  document.getElementById('savedList').innerHTML = d.printers.map((pr,i)=>`
+    <div class="list-item ${pr.configured && i===d.active_slot?'active':''}">
+      <div><strong>${pr.configured?pr.name:'Slot '+(i+1)+' (Empty)'}</strong><div class="muted">${pr.configured?pr.ip+' | '+pr.serial:'Not configured'}</div></div>
+      <div class="row">
+        ${pr.configured?`<button class="btn accent" onclick="sendCmd({cmd:'select_printer',slot:${i}})">Use</button>`:''}
+        <button class="btn" onclick="prefillPrinter('${pr.name}','${pr.ip}','${pr.serial}','',${i})">Edit</button>
+        ${pr.configured?`<button class="btn red" onclick="deletePrinterSlot(${i})">Delete</button>`:''}
+      </div>
+    </div>`).join('');
+  document.getElementById('discList').innerHTML = d.discovered.length ? d.discovered.map(x=>`
+    <div class="list-item">
+      <div><strong>${x.name} (${x.model||'Bambu'})</strong><div class="muted">${x.ip} | ${x.serial}</div></div>
+      <button class="btn blue" onclick="prefillPrinter('${x.name}','${x.ip}','${x.serial}','')">Select</button>
+    </div>`).join('') : '<div class="muted">Listening for Bambu LAN SSDP broadcasts (UDP 2021)...</div>';
+
+  /* Settings & OTA */
+  const bl = document.getElementById('slBl');
+  if(document.activeElement !== bl){ bl.value = d.backlight; document.getElementById('lblBl').textContent = d.backlight+'%'; }
+  if(d.sys){
+    document.getElementById('sysCpu').textContent = 'CPU: ESP32-S3 ('+d.sys.cores+' cores @ '+d.sys.cpu_mhz+' MHz)';
+    document.getElementById('sysMem').textContent = 'SRAM Free: '+d.sys.sram_free_kb+' KB | PSRAM Free: '+d.sys.psram_free_kb+' KB | Min Heap: '+d.sys.min_heap_kb+' KB';
+  }
+  if(d.tz_offset !== undefined){
+    document.getElementById('lblTz').textContent = 'UTC' + (d.tz_offset >= 0 ? '+' : '') + d.tz_offset;
+  }
+
+  /* Buddy (Bambuddy) */
+  if(d.bambuddy){
+    const b = d.bambuddy;
+    const swb = document.getElementById('swBuddy');
+    if(swb) swb.checked = !!b.enabled;
+    const nb = document.getElementById('nav-buddy');
+    if(nb) nb.style.display = b.enabled ? '' : 'none';
+    if(!b.enabled){
+      const pb = document.getElementById('page-buddy');
+      if(pb && pb.classList.contains('active')) showPage('settings', document.getElementById('nav-settings'));
+    } else {
+      const bg = document.getElementById('buddyBadge');
+      document.getElementById('buddyHost').textContent = b.host || '';
+      if(!b.configured){
+        bg.textContent = 'Not Configured'; bg.className = 'pill warn';
+        document.getElementById('buddyStats').textContent = 'Tap the cog icon on the top right to enter your Bambuddy IP and API key.';
+        document.getElementById('buddyPrinters').textContent = '--';
+        document.getElementById('buddyQueue').textContent = '--';
+        document.getElementById('buddyArchives').textContent = '--';
+      } else if(!b.online){
+        bg.textContent = 'Offline'; bg.className = 'pill err';
+        document.getElementById('buddyStats').textContent = b.error || 'Connecting to Bambuddy...';
+      } else {
+        bg.textContent = 'Online'; bg.className = 'pill ok';
+        document.getElementById('buddyStats').textContent =
+          'Total Prints: ' + b.total_prints + '\n' +
+          'Success / Failed: ' + b.success_prints + ' / ' + b.failed_prints + '\n' +
+          'Total Print Time: ' + b.total_hours.toFixed(1) + ' hrs\n' +
+          'Total Filament: ' + b.total_filament_g.toFixed(0) + ' g (' + (b.total_filament_g/1000).toFixed(2) + ' kg)';
+        document.getElementById('buddyPrinters').innerHTML = b.printers.length
+          ? b.printers.map(x=>`<div class="list-item"><strong>${x.name}</strong><span class="pill">${x.status}</span></div>`).join('')
+          : 'No printers registered';
+        document.getElementById('buddyQueue').innerHTML = b.queue.length
+          ? b.queue.map(x=>`<div class="list-item"><span>${x.name}</span><span class="pill">${x.status}</span></div>`).join('')
+          : 'Queue is empty (' + b.queue_count + ')';
+        document.getElementById('buddyArchives').innerHTML = b.archives.length
+          ? b.archives.map(x=>`<div class="list-item"><span>${x.name}</span><span class="pill">${x.status}</span></div>`).join('')
+          : 'No recent archives';
+      }
+    }
+  }
+  document.getElementById('otaCurVer').textContent = (d.fw_name || 'PandaTouch Custom') + ' v' + d.fw_version;
+  document.getElementById('otaRun').textContent = d.ota.running;
+  document.getElementById('otaOther').textContent = d.ota.other + (d.ota.other_valid ? (' ('+d.ota.other_project+' '+d.ota.other_version+')') : ' (empty)');
+  document.getElementById('btnSwitch').disabled = !d.ota.other_valid;
+}
+
+async function pollState(){
+  try{
+    const r = await fetch('/api/state');
+    if(r.ok) render(await r.json());
+  }catch(e){}
+}
+pollState();
+setInterval(pollState, 1500);
+</script>
+</body>
+</html>

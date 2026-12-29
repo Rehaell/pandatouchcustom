@@ -57,3 +57,20 @@ esp_err_t wifi_manager_disconnect(void);
  * Copy the latest Wi-Fi status and scan results.
  */
 void wifi_manager_get_status(wifi_mgr_status_t *out);
+
+/**
+ * Format current network date & time (YYYY-MM-DD HH:MM) if synced via SNTP or browser.
+ * Returns true if wall-clock time is valid, false if not yet synced.
+ */
+bool wifi_manager_get_time_str(char *out, size_t out_sz);
+
+/**
+ * Manually set system wall-clock time (Unix epoch seconds) and UTC offset.
+ */
+void wifi_manager_set_time_epoch(int64_t epoch_sec, int utc_offset_hours);
+
+/**
+ * Get / Set UTC timezone offset in hours (-12..+14), persisted in NVS.
+ */
+int wifi_manager_get_tz_offset(void);
+void wifi_manager_set_tz_offset(int utc_offset_hours);

@@ -23,6 +23,11 @@ esp_err_t sensor_aht30_init(void);
 esp_err_t sensor_aht30_read(aht30_reading_t *out);
 
 /**
+ * Get the most recent cached reading without performing an I2C transaction.
+ */
+void sensor_aht30_get_latest(aht30_reading_t *out);
+
+/**
  * Scan the expansion I2C1 bus (addresses 0x08..0x77).
  * Writes discovered 7-bit addresses into `addrs` and returns the count found.
  */

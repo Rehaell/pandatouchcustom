@@ -1,21 +1,34 @@
 # BIGTREETECH Panda Touch — Custom ESP-IDF Firmware
 
-An open-source **ESP-IDF v5.x + LVGL v8.4** hardware bring-up and starter dashboard firmware for the **BIGTREETECH Panda Touch** (ESP32-S3R8, 5" 800×480 RGB IPS, GT911 touch, Panda Sense AHT30).
+An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETECH Panda Touch** (ESP32-S3R8, 5" 800×480 RGB IPS, GT911 touch, Panda Sense AHT30), featuring full Bambu Lab LAN-Mode printer control, a mirrored Web UI dashboard, Over-The-Air (OTA) updates, and optional Bambuddy integration.
 
 ---
 
 ## Features
 
-- **800×480 16-bit RGB565 IPS Display** (`esp_lcd_panel_rgb`, DE mode, 14.8 MHz PCLK, double PSRAM framebuffers + internal SRAM bounce buffer for tear-free rendering)
-- **Goodix GT911 Capacitive Touch** on `I2C0` with automatic `0x5D` / `0x14` address probing and LVGL pointer registration
-- **LEDC PWM Backlight Control** on `GPIO21` (5 kHz, 10-bit) with persistent NVS brightness storage
-- **Panda Sense (AHT30) Driver** on expansion `I2C1` (`GPIO3`/`GPIO4`, `0x38`) with CRC-8 verification, hot-plug tolerance, and an interactive **I2C1 bus scanner**
-- **Wi-Fi STA Manager** with AP scanning, on-screen LVGL keyboard for password entry, NVS credential persistence, and live IP/RSSI status
-- **4-Tab Starter Dashboard**:
-  1. **Overview** — Hardware/SDK summary, live SRAM/PSRAM heap stats, Panda Sense temperature & humidity, GT911 diagnostics, and quick brightness slider
-  2. **Display & Touch** — Backlight slider + presets, RGB565 Red/Green/Blue/White channel verification swatches, and an interactive touch crosshair test pad
-  3. **Wi-Fi** — 2.4 GHz network scanner and on-screen password connect modal
-  4. **System** — Verified GPIO pinout reference and software reboot
+### Hardware & Core Drivers
+- **800×480 16-bit RGB565 IPS Display** (`esp_lcd_panel_rgb`, DE mode, 14.8 MHz PCLK, dual PSRAM framebuffers + internal SRAM bounce buffer)
+- **Goodix GT911 Capacitive Touch** on `I2C0` with automatic `0x5D` / `0x14` address detection
+- **Smooth LEDC PWM Backlight** on `GPIO21` with slew-rate ramping and debounced NVS persistence
+- **Panda Sense (AHT30)** ambient temperature & humidity sensor on expansion `I2C1` (`GPIO3`/`GPIO4`, `0x38`) with CRC-8 verification
+- **Wi-Fi STA Manager & Network Clock** with AP scanning, on-screen keyboard, NVS credential storage, SNTP time sync, and configurable UTC timezone offset
+
+### Bambu Lab LAN-Mode & Bambuddy Integration
+- **Multi-Printer Support (4 Slots)** with SSDP UDP multicast auto-discovery (`239.255.255.250:2021`) and NVS persistence
+- **Bambu Lab MQTTS Client (Port 8883)** with real-time telemetry, HMS/stage notification alerts (with detail popup & error clearing), AMS + External spool management, print speed presets, motion jogging, extrusion, temperature, and fan control
+- **Live Print Thumbnails**:
+  - When **Buddy** is enabled: fetches the active print cover image from your Bambuddy instance (`/api/v1/printers/{id}/cover`)
+  - When **Buddy** is disabled: captures per-layer live frames from the printer camera (TLS port 6000) with FTPS `.3mf` plate PNG fallback (port 990)
+  - When idle or finished: displays the embedded chibi cyberpunk panda mascot
+- **Optional Bambuddy Module (`Settings → Extra → Buddy`)**: displays Bambuddy fleet status, print queue, recent archives, and statistics. Disabling it reboots the device and completely unloads the Bambuddy task, buffers, and UI widgets to maximize free RAM and speed.
+
+### Touchscreen & Mirrored Web UI (`http://<device-ip>/`)
+1. **Home** — Print status with horizontal progress bar, start time, layer counter, ETA & finish clock time, Pause/Resume & Stop controls, Current Layer / Idle mascot preview, Thermals & Light (clickable Nozzle/Heatbed tiles + Panda Sense Ambient/Humidity tiles + Chamber Light toggle), Filaments bar (`A1`–`A4` + `Ext` spool icons with color & material, tapping opens AMS), and Print Speed (`Silent`, `Normal`, `Fast`, `Faster`)
+2. **Control** — **Toolhead** (step size, XY/Home/Z jog pad), **Extruder** (`Retract -10` / `Extrude +10`), **Heaters** (Nozzle & Heatbed with custom icons and quick +/-/Off controls), and **Fans** (Part, Aux, and Chamber fan sliders with fan icons)
+3. **AMS** — 4 AMS slots + External Spool with filament color & type editor popups, Load/Unload controls, and active tray indicator
+4. **Buddy** *(optional)* — Bambuddy fleet overview, queue, archives, and cog configuration modal
+5. **Printers** — Saved printer slots (Select / Edit / Delete) and live LAN SSDP discovery list
+6. **Settings & OTA** — Wi-Fi scanner, backlight slider, CPU & SRAM/PSRAM telemetry, timezone selector, Web OTA `.bin` upload, OTA slot switcher, Reboot, and **Extra → Buddy** toggle
 
 ---
 
@@ -23,50 +36,42 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** hardware bring-up and starter dashbo
 
 ```text
 .
-├── SKILLS.md                    # Original hardware notes & links
-├── panda_touch-v1.0.8.1.bin     # Stock BTT firmware (ESP-IDF v5.1.7)
-├── en-GB.img                    # Stock BTT language/UI asset image
 ├── docs/
-│   └── HARDWARE.md              # Verified pinout & stock image analysis
+│   └── HARDWARE.md                  # Hardware specs, partition table & GPIO pinout
 └── firmware/
     ├── CMakeLists.txt
-    ├── sdkconfig.defaults       # ESP32-S3 16MB DIO Flash + 8MB Octal PSRAM + LVGL
-    ├── partitions.csv           # 16MB OTA + SPIFFS partition table
+    ├── sdkconfig.defaults           # ESP32-S3 16MB DIO Flash + 8MB Octal PSRAM + LVGL
+    ├── partitions.csv               # 16MB dual-OTA + SPIFFS partition table
     └── main/
-        ├── idf_component.yml    # Pulls lvgl/lvgl ^8.4.0
-        ├── board_config.h       # All Panda Touch GPIO & timing definitions
-        ├── main.c               # Boot sequence
+        ├── idf_component.yml        # Pulls lvgl/lvgl ^8.4.0
+        ├── board_config.h           # GPIO, LCD timing & firmware version definitions
+        ├── main.c                   # Boot sequence
         ├── drivers/
-        │   ├── backlight.[ch]
-        │   ├── display_rgb.[ch]
-        │   ├── touch_gt911.[ch]
-        │   ├── sensor_aht30.[ch]
-        │   └── wifi_manager.[ch]
-        └── ui/
-            └── ui_dashboard.[ch]
+        │   ├── backlight.[ch]       # Smooth LEDC backlight & debounced NVS save
+        │   ├── display_rgb.[ch]     # 800x480 RGB565 panel & LVGL display task
+        │   ├── touch_gt911.[ch]     # GT911 capacitive touch driver
+        │   ├── sensor_aht30.[ch]    # Panda Sense AHT30 temperature/humidity driver
+        │   ├── wifi_manager.[ch]    # Wi-Fi STA, AP scan & SNTP clock
+        │   └── ota_server.[ch]      # Embedded HTTP Web UI, JSON API & OTA endpoint
+        ├── bambu/
+        │   ├── bambu_types.h        # Shared printer telemetry & AMS data structures
+        │   ├── bambu_store.[ch]     # NVS multi-printer configuration store
+        │   ├── bambu_discovery.[ch] # Bambu LAN SSDP discovery listener
+        │   ├── bambu_mqtt.[ch]      # Bambu Lab LAN-Mode MQTTS client
+        │   ├── bambu_thumb.[ch]     # Live camera / FTPS .3mf / Bambuddy thumbnails
+        │   └── bambuddy_client.[ch] # Optional Bambuddy REST API client
+        ├── ui/
+        │   └── ui_dashboard.[ch]    # 6-screen LVGL touchscreen interface
+        └── web/
+            ├── index.html           # Embedded single-page Web UI dashboard
+            └── panda_idle.png       # Embedded idle mascot image
 ```
 
 ---
 
-## 1. Back Up Stock Flash First (Recommended)
+## Build & Flash with ESP-IDF v5.x
 
-Before flashing custom firmware, back up your Panda Touch's full 16 MB flash over the USB-C port (CH340K bridge) using `esptool`:
-
-```bash
-esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 921600 read-flash 0x0 0x1000000 panda_touch_full_backup.bin
-```
-
-To restore the full backup later:
-
-```bash
-esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 921600 write-flash 0x0 panda_touch_full_backup.bin
-```
-
----
-
-## 2. Build & Flash with ESP-IDF v5.x
-
-Install **ESP-IDF v5.1.7+** (matching the stock firmware's SDK version) or any ESP-IDF v5.1–v5.4 release, then source its environment:
+Install **ESP-IDF v5.3+** (or ESP-IDF v5.1–v5.4), then source its environment and build:
 
 ```bash
 # Source your ESP-IDF installation (adjust path as needed)
@@ -77,6 +82,10 @@ idf.py set-target esp32s3
 idf.py build
 ```
 
+This produces `firmware/build/pandatouch_custom.bin`.
+
+### Initial Serial Flash (USB-C)
+
 Connect the Panda Touch via **USB-C** (power switch ON) and flash:
 
 ```bash
@@ -85,13 +94,33 @@ idf.py -p /dev/ttyUSB0 flash monitor
 
 *(Press `Ctrl+]` to exit the serial monitor.)*
 
+### Over-The-Air (OTA) Updates
+
+Once connected to Wi-Fi, open `http://<panda-touch-ip>/` in any browser, navigate to **Settings & OTA**, select `firmware/build/pandatouch_custom.bin`, and click **Flash via OTA**. The device flashes the inactive OTA slot and reboots automatically.
+
 ---
 
 ## Troubleshooting
 
-- **Red and Blue colors swapped on the Display & Touch tab?**
+- **Red and Blue colors swapped?**
   In `firmware/main/drivers/display_rgb.c`, swap the `B0..B4` and `R0..R4` rows in `data_gpio_nums`.
-- **Display flickering or tearing during Wi-Fi activity?**
+- **Display flickering or tearing during heavy Wi-Fi activity?**
   Lower `PANDA_LCD_PCLK_HZ` in `firmware/main/board_config.h` (e.g., from `14800000` to `12000000`) or increase `PANDA_LCD_BOUNCE_LINES` to `16`.
 - **Touch not responding?**
-  Check the serial monitor (`idf.py monitor`) for `touch_gt911` logs. The driver automatically probes both `0x5D` and `0x14` after hardware reset.
+  Check the serial monitor (`idf.py monitor`) for `touch_gt911` logs. The driver automatically checks both `0x5D` and `0x14` after hardware reset.
+
+---
+
+## TODO
+
+- [ ] Fix the Thumbnail/layer snapshot on main screen
+- [ ] Enable Panda Branch Plus integration via custom firmware
+
+---
+
+## Disclaimer
+
+- **Trademarks & Intellectual Property:** **BIQU**, **BIGTREETECH**, **Panda Touch**, **Panda Sense**, and **Panda Branch** / **Panda Branch Plus** are trademarks and property of **BIQU / BIGTREETECH**. **Bambu Lab**, **P1S**, **AMS**, and related printer names are trademarks and property of **Bambu Lab**. **Bambuddy** and all other third-party product or project names mentioned remain the intellectual property of their respective owners.
+- **No Affiliation:** This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by BIQU / BIGTREETECH or Bambu Lab.
+- **Research & Non-Commercial Use:** This software was created strictly for educational, hobbyist, and research purposes and is not intended to be sold or distributed commercially.
+- **Use at Your Own Risk:** This firmware is provided *"as is"*, without warranty of any kind. Flashing custom firmware may void your hardware warranty, and controlling heated 3D printer components or motion systems carries inherent safety risks. Always monitor your printer during operation — the authors assume no liability for any damage, injury, or data loss resulting from the use of this software.

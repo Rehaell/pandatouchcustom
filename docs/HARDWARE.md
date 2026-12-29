@@ -1,25 +1,36 @@
-# BIGTREETECH Panda Touch — Hardware & Stock Firmware Notes
+# BIGTREETECH Panda Touch — Hardware Reference
 
-## Stock Firmware Inspection (`panda_touch-v1.0.8.1.bin`)
+## SoC & Memory Specifications
 
-Extracted via `esptool --chip esp32s3 image-info panda_touch-v1.0.8.1.bin`:
-
-| Property | Value |
+| Property | Specification |
 |---|---|
-| **Chip** | ESP32-S3 (`Chip ID: 9`, rev `v0.0–v0.99`) |
-| **Flash Config** | 16 MB, DIO mode, 80 MHz |
-| **Project Name** | `pandatouch` |
-| **App Version** | `v1.0.8-b0000-107-g03a6bd4f-dirt` |
-| **ESP-IDF Version** | `v5.1.7` |
-| **Entry Point** | `0x4037926c` |
-| **Segments** | 5 (DROM `0xfcfd0`, DRAM `0x3020`, IROM `0x1892dc`, DRAM `0x1ec0`, IRAM `0x1b5f8`) |
-| **UI Framework** | LVGL (with SPIFFS `/spiffs` config storage and USB MSC `/usb`) |
-
-`en-GB.img` (5.72 MB) is the external language/UI asset partition image paired with the stock application.
+| **MCU** | ESP32-S3R8 (Dual-core 32-bit Xtensa LX7, up to 240 MHz) |
+| **Flash** | 16 MB SPI Flash (DIO mode @ 80 MHz) |
+| **PSRAM** | 8 MB Octal PSRAM (@ 80 MHz) |
+| **Display** | 5.0" 800×480 IPS TFT, 16-bit Parallel RGB565 (DE mode) |
+| **Touch** | Goodix GT911 Capacitive Touch (`I2C0`) |
+| **Wireless** | 2.4 GHz Wi-Fi (IEEE 802.11 b/g/n) |
+| **Logic Voltage** | 3.3 V |
+| **Power / Battery** | USB-C 5 V input, built-in Li-Po battery (~30 min portable runtime) |
 
 ---
 
-## Verified ESP32-S3 GPIO Pinout
+## Flash Partition Table (`firmware/partitions.csv`)
+
+16 MB dual-OTA layout configured at offset `0x8000`:
+
+| Name | Type | SubType | Offset | Size | Purpose |
+|---|---|---|---|---|---|
+| `nvs` | `data` | `nvs` | `0x9000` | `0x5000` (20 KB) | Non-volatile settings, Wi-Fi & printer configs |
+| `otadata` | `data` | `ota` | `0xe000` | `0x2000` (8 KB) | Active OTA slot selector |
+| `app0` | `app` | `ota_0` | `0x10000` | `0x480000` (4.5 MB) | OTA firmware slot 0 |
+| `app1` | `app` | `ota_1` | `0x490000` | `0x480000` (4.5 MB) | OTA firmware slot 1 |
+| `spiffs` | `data` | `spiffs` | `0x910000` | `0x6e0000` (6.875 MB) | SPIFFS filesystem partition |
+| `coredump` | `data` | `coredump` | `0xff0000` | `0x10000` (64 KB) | Crash coredump storage |
+
+---
+
+## ESP32-S3 GPIO Pinout
 
 ### 1. 5" 800×480 16-bit RGB565 IPS Display (DE Mode)
 
@@ -28,7 +39,7 @@ Extracted via `esptool --chip esp32s3 image-info panda_touch-v1.0.8.1.bin`:
 | `PCLK` | `GPIO 5` | 14.8 MHz pixel clock (`pclk_active_neg = 1`) |
 | `DE` | `GPIO 38` | Data Enable (HSYNC/VSYNC unused in DE mode) |
 | `LCD_RST` | `GPIO 46` | Active-low hardware reset |
-| `BL_PWM` | `GPIO 21` | Backlight brightness via LEDC PWM |
+| `BL_PWM` | `GPIO 21` | Backlight brightness via LEDC PWM (5 kHz, 10-bit) |
 | `R0..R4` | `GPIO 6, 7, 8, 9, 10` | 5-bit Red channel |
 | `G0..G5` | `GPIO 11, 12, 13, 14, 15, 16` | 6-bit Green channel |
 | `B0..B4` | `GPIO 17, 18, 48, 47, 39` | 5-bit Blue channel |
@@ -37,23 +48,23 @@ Extracted via `esptool --chip esp32s3 image-info panda_touch-v1.0.8.1.bin`:
 
 | Signal | GPIO | Notes |
 |---|---|---|
-| `SCL` | `GPIO 1` | 400 kHz I2C0 |
-| `SDA` | `GPIO 2` | 400 kHz I2C0 |
+| `SCL` | `GPIO 1` | 400 kHz `I2C0` |
+| `SDA` | `GPIO 2` | 400 kHz `I2C0` |
 | `INT` | `GPIO 40` | Interrupt / address strapping |
 | `RST` | `GPIO 41` | Active-low reset |
-| I2C Address | `0x5D` / `0x14` | Auto-probed by `touch_gt911.c` |
+| I2C Address | `0x5D` / `0x14` | Automatically detected by `touch_gt911.c` |
 
 ### 3. Expansion I2C Port (Panda Sense — `I2C1`)
 
 | Signal | GPIO | Notes |
 |---|---|---|
-| `SCL` | `GPIO 3` | 100 kHz I2C1 (rear 4-pin header) |
-| `SDA` | `GPIO 4` | 100 kHz I2C1 (rear 4-pin header) |
-| Sensor | `AHT30` (`0x38`) | Temperature & humidity with CRC-8 |
+| `SCL` | `GPIO 3` | 100 kHz `I2C1` (rear 4-pin header) |
+| `SDA` | `GPIO 4` | 100 kHz `I2C1` (rear 4-pin header) |
+| Sensor | `AHT30` (`0x38`) | Ambient temperature & humidity with CRC-8 |
 
 ### 4. USB & Serial
 
 | Interface | Pins / Chip | Notes |
 |---|---|---|
-| **USB-C** | `CH340K` → `UART0` | Flashing, 115200 bps serial console, 5V power/charging |
-| **USB-A Host** | `GPIO 19` (`D-`), `GPIO 20` (`D+`) | Native ESP32-S3 USB OTG host for FAT32 drives |
+| **USB-C** | `CH340K` → `UART0` | Serial flashing, 115200 bps console, 5 V power & charging |
+| **USB-A Host** | `GPIO 19` (`D-`), `GPIO 20` (`D+`) | Native ESP32-S3 USB OTG host |

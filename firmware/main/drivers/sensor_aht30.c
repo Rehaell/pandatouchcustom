@@ -8,6 +8,7 @@
 
 static const char *TAG = "sensor_aht30";
 static bool s_bus_ready = false;
+static aht30_reading_t s_latest = {0};
 
 static uint8_t aht30_crc8(const uint8_t *data, size_t len)
 {
@@ -119,8 +120,16 @@ esp_err_t sensor_aht30_read(aht30_reading_t *out)
     out->humidity_rh   = ((float)raw_hum * 100.0f) / 1048576.0f;
     out->temperature_c = ((float)raw_tmp * 200.0f) / 1048576.0f - 50.0f;
     out->valid = true;
+    s_latest = *out;
 
     return ESP_OK;
+}
+
+void sensor_aht30_get_latest(aht30_reading_t *out)
+{
+    if (out) {
+        *out = s_latest;
+    }
 }
 
 size_t sensor_i2c_scan(uint8_t *addrs, size_t max_addrs)

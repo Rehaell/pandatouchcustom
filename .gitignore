@@ -1,12 +1,41 @@
-# ESP-IDF Build Artifacts
+# ESP-IDF build artifacts & generated configs
 firmware/build/
 firmware/managed_components/
 firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/dependencies.lock
+*.elf
+*.map
 
-# Editor / OS
+# Firmware binaries, flash dumps & filesystem images
+*.bin
+*.img
+*.hex
+*.uf2
+
+# Local secrets, keys & environment files
+.env
+.env.*
+*.pem
+*.key
+*.crt
+secrets.*
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Editors & OS
 .vscode/
+.idea/
 .DS_Store
+Thumbs.db
 *.swp
 *.swo
+*~
