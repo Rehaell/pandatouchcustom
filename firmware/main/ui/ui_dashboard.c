@@ -5,6 +5,7 @@
 #include "bambu/bambu_store.h"
 #include "bambu/bambu_thumb.h"
 #include "bambu/bambuddy_client.h"
+#include "bambu/branch_client.h"
 #include "drivers/backlight.h"
 #include "drivers/display_rgb.h"
 #include "drivers/ota_server.h"
@@ -40,7 +41,7 @@ static const char *TAG = "ui_dash";
 #define COL_TEXT        lv_color_hex(0xF1F5F9)
 #define COL_MUTED       lv_color_hex(0x94A3B8)
 
-#define NUM_PAGES 6
+#define NUM_PAGES 7
 
 /* Navigation & top bar */
 static lv_obj_t *s_pages[NUM_PAGES]     = {0};
@@ -144,6 +145,21 @@ static lv_obj_t *s_bmodal               = NULL;
 static lv_obj_t *s_ta_bhost             = NULL;
 static lv_obj_t *s_ta_bkey              = NULL;
 static lv_obj_t *s_bkb                  = NULL;
+
+/* Branch Plus page & config modal */
+static lv_obj_t *s_lbl_branch_hdr       = NULL;
+static lv_obj_t *s_br_usb_btn[5]        = {0};
+static lv_obj_t *s_br_usb_st[5]         = {0};
+static lv_obj_t *s_br_usb_warn[5]       = {0};
+static lv_obj_t *s_br_mx_btn[5]         = {0};
+static lv_obj_t *s_br_mx_st[5]          = {0};
+static lv_obj_t *s_br_mx_warn[5]        = {0};
+static lv_obj_t *s_brmodal              = NULL;
+static lv_obj_t *s_ta_brhost            = NULL;
+static lv_obj_t *s_brkb                 = NULL;
+static lv_obj_t *s_br_btn_direct        = NULL;
+static lv_obj_t *s_br_btn_esphome       = NULL;
+static branch_mode_t s_br_edit_mode     = BRANCH_MODE_DIRECT;
 
 /* Settings page */
 static lv_obj_t *s_card_wifi            = NULL;
@@ -1224,6 +1240,152 @@ static void on_buddy_toggle(lv_event_t *e)
     esp_restart();
 }
 
+static void on_branch_toggle(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool en = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    branch_client_set_enabled(en);
+    esp_restart();
+}
+
+/* ---------------- Branch Plus Config Modal & Callbacks ---------------- */
+static void close_branch_modal(void)
+{
+    if (s_brmodal) {
+        lv_obj_del(s_brmodal);
+        s_brmodal = NULL;
+        s_ta_brhost = NULL;
+        s_brkb = NULL;
+        s_br_btn_direct = NULL;
+        s_br_btn_esphome = NULL;
+    }
+}
+
+static void refresh_branch_mode_btns(void)
+{
+    if (s_br_btn_direct) {
+        bool d = (s_br_edit_mode == BRANCH_MODE_DIRECT);
+        lv_obj_set_style_bg_color(s_br_btn_direct, d ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_br_btn_direct, 0);
+        if (l) lv_obj_set_style_text_color(l, d ? COL_BG : COL_TEXT, 0);
+    }
+    if (s_br_btn_esphome) {
+        bool e = (s_br_edit_mode == BRANCH_MODE_ESPHOME);
+        lv_obj_set_style_bg_color(s_br_btn_esphome, e ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_br_btn_esphome, 0);
+        if (l) lv_obj_set_style_text_color(l, e ? COL_BG : COL_TEXT, 0);
+    }
+}
+
+static void on_br_mode_click(lv_event_t *e)
+{
+    s_br_edit_mode = (branch_mode_t)(intptr_t)lv_event_get_user_data(e);
+    refresh_branch_mode_btns();
+}
+
+static void on_br_save(lv_event_t *e)
+{
+    (void)e;
+    if (!s_ta_brhost) return;
+    branch_client_set_config(s_br_edit_mode, lv_textarea_get_text(s_ta_brhost));
+    close_branch_modal();
+}
+
+static void on_br_cancel(lv_event_t *e)
+{
+    (void)e;
+    close_branch_modal();
+}
+
+static void open_branch_cfg_modal(lv_event_t *e)
+{
+    (void)e;
+    close_branch_modal();
+
+    branch_cfg_t cfg = {0};
+    branch_client_get_config(&cfg);
+    s_br_edit_mode = cfg.mode;
+
+    s_brmodal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_brmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_brmodal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_brmodal, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_brmodal, 0, 0);
+    lv_obj_set_style_radius(s_brmodal, 0, 0);
+    lv_obj_set_style_pad_all(s_brmodal, 0, 0);
+
+    lv_obj_t *box = create_card(s_brmodal, "Configure Panda Branch Plus", 620, 240);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 12);
+
+    lv_obj_t *lm = lv_label_create(box);
+    lv_label_set_text(lm, "Firmware Mode:");
+    lv_obj_set_style_text_color(lm, COL_MUTED, 0);
+    lv_obj_align(lm, LV_ALIGN_TOP_LEFT, 0, 34);
+
+    s_br_btn_direct = create_btn(box, "Direct (ESP-IDF)", 180, 36, COL_SURFACE_ALT, COL_TEXT,
+                                 on_br_mode_click, (void *)(intptr_t)BRANCH_MODE_DIRECT);
+    lv_obj_align(s_br_btn_direct, LV_ALIGN_TOP_LEFT, 130, 26);
+
+    s_br_btn_esphome = create_btn(box, "ESPHome", 180, 36, COL_SURFACE_ALT, COL_TEXT,
+                                  on_br_mode_click, (void *)(intptr_t)BRANCH_MODE_ESPHOME);
+    lv_obj_align(s_br_btn_esphome, LV_ALIGN_TOP_LEFT, 322, 26);
+    refresh_branch_mode_btns();
+
+    lv_obj_t *lh = lv_label_create(box);
+    lv_label_set_text(lh, "Board IP / Host:");
+    lv_obj_set_style_text_color(lh, COL_MUTED, 0);
+    lv_obj_align(lh, LV_ALIGN_TOP_LEFT, 0, 82);
+
+    s_ta_brhost = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_brhost, true);
+    lv_textarea_set_placeholder_text(s_ta_brhost, "192.168.1.60");
+    lv_textarea_set_text(s_ta_brhost, cfg.host);
+    lv_obj_set_size(s_ta_brhost, 456, 38);
+    lv_obj_align(s_ta_brhost, LV_ALIGN_TOP_RIGHT, 0, 74);
+
+    lv_obj_t *lnote = lv_label_create(box);
+    lv_label_set_text(lnote, "Requires github.com/Rehaell/pandabranchcustom firmware on the board.");
+    lv_obj_set_style_text_font(lnote, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(lnote, COL_AMBER, 0);
+    lv_obj_align(lnote, LV_ALIGN_TOP_LEFT, 0, 124);
+
+    lv_obj_t *bs = create_btn(box, "Save", 140, 38, COL_ACCENT, COL_BG, on_br_save, NULL);
+    lv_obj_align(bs, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_t *bc = create_btn(box, "Cancel", 120, 38, COL_SURFACE_ALT, COL_TEXT, on_br_cancel, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_RIGHT, -150, 0);
+
+    s_brkb = lv_keyboard_create(s_brmodal);
+    lv_obj_set_size(s_brkb, PANDA_LCD_H_RES, 212);
+    lv_obj_align(s_brkb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_textarea(s_brkb, s_ta_brhost);
+}
+
+static void on_branch_refresh_click(lv_event_t *e)
+{
+    (void)e;
+    branch_client_refresh();
+}
+
+static void on_branch_port_click(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    bool is_24v = (idx >= 5);
+    uint8_t port_id = (uint8_t)((is_24v ? (idx - 5) : idx) + 1);
+    branch_status_t st = {0};
+    branch_client_get_status(&st);
+    uint8_t mask = is_24v ? st.mx24v_on_mask : st.usb_on_mask;
+    bool cur_on = ((mask >> (port_id - 1)) & 1) != 0;
+    branch_client_set_port(is_24v, port_id, !cur_on);
+}
+
+static void on_branch_all_click(lv_event_t *e)
+{
+    int code = (int)(intptr_t)lv_event_get_user_data(e);
+    bool is_24v = (code >= 2);
+    bool on     = (code & 1) != 0;
+    branch_client_set_all(is_24v, on);
+}
+
 static void populate_wifi_list(const wifi_mgr_status_t *st)
 {
     if (!s_wifi_list) return;
@@ -1625,6 +1787,74 @@ static void ui_refresh_cb(lv_timer_t *timer)
                 }
             }
             lv_label_set_text(s_lbl_buddy_archives, lbuf);
+        }
+    }
+
+    /* Branch Plus page refresh */
+    if (s_lbl_branch_hdr) {
+        branch_status_t brst;
+        branch_cfg_t brcfg;
+        branch_client_get_status(&brst);
+        branch_client_get_config(&brcfg);
+        const char *mstr = (brcfg.mode == BRANCH_MODE_ESPHOME) ? "ESPHome" : "Direct";
+
+        if (!brst.configured) {
+            lv_label_set_text(s_lbl_branch_hdr, "Branch Plus  [Not Configured] - tap cog to set up");
+            lv_obj_set_style_text_color(s_lbl_branch_hdr, COL_AMBER, 0);
+        } else if (!brst.online) {
+            if (brst.error_msg[0]) {
+                snprintf(buf, sizeof(buf), "Branch (%s) [Offline: %s]", mstr, brst.error_msg);
+            } else {
+                snprintf(buf, sizeof(buf), "Branch Plus (%s | %s)  [Offline]", brcfg.host, mstr);
+            }
+            lv_label_set_text(s_lbl_branch_hdr, buf);
+            lv_obj_set_style_text_color(s_lbl_branch_hdr, COL_RED, 0);
+        } else {
+            snprintf(buf, sizeof(buf), "Branch Plus (%s | %s)  [Online]", brcfg.host, mstr);
+            lv_label_set_text(s_lbl_branch_hdr, buf);
+            lv_obj_set_style_text_color(s_lbl_branch_hdr, COL_ACCENT, 0);
+        }
+
+        for (int i = 0; i < BRANCH_PORT_COUNT; i++) {
+            bool u_on  = ((brst.usb_on_mask >> i) & 1) != 0;
+            bool u_err = ((brst.usb_err_mask >> i) & 1) != 0;
+            if (s_br_usb_btn[i]) {
+                lv_obj_set_style_border_color(s_br_usb_btn[i], u_err ? COL_RED : (u_on ? COL_ACCENT : COL_BORDER), 0);
+                lv_obj_set_style_border_width(s_br_usb_btn[i], (u_err || u_on) ? 2 : 1, 0);
+                lv_obj_set_style_bg_color(s_br_usb_btn[i], u_err ? lv_color_hex(0x3B161C) : COL_SURFACE_ALT, 0);
+            }
+            if (s_br_usb_st[i]) {
+                lv_label_set_text(s_br_usb_st[i], u_on ? "ON" : "OFF");
+                lv_obj_set_style_text_color(s_br_usb_st[i], u_on ? COL_ACCENT : COL_MUTED, 0);
+            }
+            if (s_br_usb_warn[i]) {
+                if (u_err) {
+                    lv_label_set_text(s_br_usb_warn[i], LV_SYMBOL_WARNING " FAULT");
+                    lv_obj_clear_flag(s_br_usb_warn[i], LV_OBJ_FLAG_HIDDEN);
+                } else {
+                    lv_obj_add_flag(s_br_usb_warn[i], LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+
+            bool m_on  = ((brst.mx24v_on_mask >> i) & 1) != 0;
+            bool m_err = ((brst.mx24v_err_mask >> i) & 1) != 0;
+            if (s_br_mx_btn[i]) {
+                lv_obj_set_style_border_color(s_br_mx_btn[i], m_err ? COL_RED : (m_on ? COL_BLUE : COL_BORDER), 0);
+                lv_obj_set_style_border_width(s_br_mx_btn[i], (m_err || m_on) ? 2 : 1, 0);
+                lv_obj_set_style_bg_color(s_br_mx_btn[i], m_err ? lv_color_hex(0x3B161C) : COL_SURFACE_ALT, 0);
+            }
+            if (s_br_mx_st[i]) {
+                lv_label_set_text(s_br_mx_st[i], m_on ? "ON" : "OFF");
+                lv_obj_set_style_text_color(s_br_mx_st[i], m_on ? COL_BLUE : COL_MUTED, 0);
+            }
+            if (s_br_mx_warn[i]) {
+                if (m_err) {
+                    lv_label_set_text(s_br_mx_warn[i], LV_SYMBOL_WARNING " FAULT");
+                    lv_obj_clear_flag(s_br_mx_warn[i], LV_OBJ_FLAG_HIDDEN);
+                } else {
+                    lv_obj_add_flag(s_br_mx_warn[i], LV_OBJ_FLAG_HIDDEN);
+                }
+            }
         }
     }
 
@@ -2247,6 +2477,128 @@ static void build_printers_page(lv_obj_t *p)
     refresh_saved_printers_list();
 }
 
+static void build_branch_page(lv_obj_t *p)
+{
+    /* Header Bar (684 x 50) */
+    lv_obj_t *hdr = create_card(p, NULL, 684, 50);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 0);
+
+    s_lbl_branch_hdr = lv_label_create(hdr);
+    lv_label_set_text(s_lbl_branch_hdr, "Branch Plus  [Not Configured]");
+    lv_obj_set_style_text_font(s_lbl_branch_hdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_branch_hdr, COL_AMBER, 0);
+    lv_obj_set_width(s_lbl_branch_hdr, 500);
+    lv_label_set_long_mode(s_lbl_branch_hdr, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_branch_hdr, LV_ALIGN_LEFT_MID, 2, 0);
+
+    lv_obj_t *b_ref = create_btn(hdr, LV_SYMBOL_REFRESH, 40, 32, COL_SURFACE_ALT, COL_TEXT, on_branch_refresh_click, NULL);
+    lv_obj_align(b_ref, LV_ALIGN_RIGHT_MID, -48, 0);
+
+    lv_obj_t *b_cog = create_btn(hdr, LV_SYMBOL_SETTINGS, 40, 32, COL_ACCENT, COL_BG, open_branch_cfg_modal, NULL);
+    lv_obj_align(b_cog, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    /* 5V USB Type-C Outputs Card (684 x 174) */
+    lv_obj_t *c_usb = create_card(p, "5V USB Type-C Outputs", 684, 174);
+    lv_obj_align(c_usb, LV_ALIGN_TOP_MID, 0, 58);
+
+    lv_obj_t *u_on = create_btn(c_usb, "All ON", 72, 24, COL_ACCENT, COL_BG, on_branch_all_click, (void *)1);
+    lv_obj_align(u_on, LV_ALIGN_TOP_RIGHT, -78, -2);
+    lv_obj_t *u_off = create_btn(c_usb, "All OFF", 72, 24, COL_SURFACE_ALT, COL_TEXT, on_branch_all_click, (void *)0);
+    lv_obj_align(u_off, LV_ALIGN_TOP_RIGHT, 0, -2);
+
+    const char *usb_specs[5] = { "5V / 1.5A", "5V / 1.5A", "5V / 1.5A", "5V / 1.5A", "5V / 5.0A" };
+    for (int i = 0; i < BRANCH_PORT_COUNT; i++) {
+        lv_obj_t *btn = lv_btn_create(c_usb);
+        lv_obj_set_size(btn, 126, 114);
+        lv_obj_set_style_bg_color(btn, COL_SURFACE_ALT, 0);
+        lv_obj_set_style_border_color(btn, COL_BORDER, 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_radius(btn, 10, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_set_style_pad_all(btn, 6, 0);
+        lv_obj_align(btn, LV_ALIGN_BOTTOM_LEFT, i * 133, 0);
+        lv_obj_add_event_cb(btn, on_branch_port_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_br_usb_btn[i] = btn;
+
+        char nm[16];
+        snprintf(nm, sizeof(nm), "5V-OUT %d", i + 1);
+        lv_obj_t *ln = lv_label_create(btn);
+        lv_label_set_text(ln, nm);
+        lv_obj_set_style_text_font(ln, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(ln, COL_TEXT, 0);
+        lv_obj_align(ln, LV_ALIGN_TOP_MID, 0, 4);
+
+        lv_obj_t *ls = lv_label_create(btn);
+        lv_label_set_text(ls, usb_specs[i]);
+        lv_obj_set_style_text_font(ls, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(ls, COL_MUTED, 0);
+        lv_obj_align(ls, LV_ALIGN_TOP_MID, 0, 26);
+
+        s_br_usb_st[i] = lv_label_create(btn);
+        lv_label_set_text(s_br_usb_st[i], "OFF");
+        lv_obj_set_style_text_font(s_br_usb_st[i], &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(s_br_usb_st[i], COL_MUTED, 0);
+        lv_obj_align(s_br_usb_st[i], LV_ALIGN_CENTER, 0, 12);
+
+        s_br_usb_warn[i] = lv_label_create(btn);
+        lv_label_set_text(s_br_usb_warn[i], LV_SYMBOL_WARNING " FAULT");
+        lv_obj_set_style_text_font(s_br_usb_warn[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(s_br_usb_warn[i], COL_RED, 0);
+        lv_obj_align(s_br_usb_warn[i], LV_ALIGN_BOTTOM_MID, 0, -2);
+        lv_obj_add_flag(s_br_usb_warn[i], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* 24V MX3.0 Outputs Card (684 x 174) */
+    lv_obj_t *c_mx = create_card(p, "24V MX3.0 Outputs", 684, 174);
+    lv_obj_align(c_mx, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    lv_obj_t *m_on = create_btn(c_mx, "All ON", 72, 24, COL_BLUE, COL_BG, on_branch_all_click, (void *)3);
+    lv_obj_align(m_on, LV_ALIGN_TOP_RIGHT, -78, -2);
+    lv_obj_t *m_off = create_btn(c_mx, "All OFF", 72, 24, COL_SURFACE_ALT, COL_TEXT, on_branch_all_click, (void *)2);
+    lv_obj_align(m_off, LV_ALIGN_TOP_RIGHT, 0, -2);
+
+    for (int i = 0; i < BRANCH_PORT_COUNT; i++) {
+        lv_obj_t *btn = lv_btn_create(c_mx);
+        lv_obj_set_size(btn, 126, 114);
+        lv_obj_set_style_bg_color(btn, COL_SURFACE_ALT, 0);
+        lv_obj_set_style_border_color(btn, COL_BORDER, 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_radius(btn, 10, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_set_style_pad_all(btn, 6, 0);
+        lv_obj_align(btn, LV_ALIGN_BOTTOM_LEFT, i * 133, 0);
+        lv_obj_add_event_cb(btn, on_branch_port_click, LV_EVENT_CLICKED, (void *)(intptr_t)(5 + i));
+        s_br_mx_btn[i] = btn;
+
+        char nm[16];
+        snprintf(nm, sizeof(nm), "24V-OUT %d", i + 1);
+        lv_obj_t *ln = lv_label_create(btn);
+        lv_label_set_text(ln, nm);
+        lv_obj_set_style_text_font(ln, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(ln, COL_TEXT, 0);
+        lv_obj_align(ln, LV_ALIGN_TOP_MID, 0, 4);
+
+        lv_obj_t *ls = lv_label_create(btn);
+        lv_label_set_text(ls, "24V / 2.0A");
+        lv_obj_set_style_text_font(ls, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(ls, COL_MUTED, 0);
+        lv_obj_align(ls, LV_ALIGN_TOP_MID, 0, 26);
+
+        s_br_mx_st[i] = lv_label_create(btn);
+        lv_label_set_text(s_br_mx_st[i], "OFF");
+        lv_obj_set_style_text_font(s_br_mx_st[i], &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(s_br_mx_st[i], COL_MUTED, 0);
+        lv_obj_align(s_br_mx_st[i], LV_ALIGN_CENTER, 0, 12);
+
+        s_br_mx_warn[i] = lv_label_create(btn);
+        lv_label_set_text(s_br_mx_warn[i], LV_SYMBOL_WARNING " FAULT");
+        lv_obj_set_style_text_font(s_br_mx_warn[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(s_br_mx_warn[i], COL_RED, 0);
+        lv_obj_align(s_br_mx_warn[i], LV_ALIGN_BOTTOM_MID, 0, -2);
+        lv_obj_add_flag(s_br_mx_warn[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void build_settings_page(lv_obj_t *p)
 {
     /* Left Top: Wi-Fi (dynamically shrinks when connected) */
@@ -2319,50 +2671,73 @@ static void build_settings_page(lv_obj_t *p)
         lv_obj_align(s_sleep_btns[i], LV_ALIGN_TOP_LEFT, i * 106, 132);
     }
 
-    /* Right Top: System & OTA (336 x 324) */
-    lv_obj_t *c_sys = create_card(p, "System & OTA", 336, 324);
+    /* Right Top: System & OTA (336 x 262) */
+    lv_obj_t *c_sys = create_card(p, "System & OTA", 336, 262);
     lv_obj_align(c_sys, LV_ALIGN_TOP_RIGHT, 0, 0);
 
     s_lbl_sys_hw = lv_label_create(c_sys);
     lv_label_set_text(s_lbl_sys_hw, "CPU: ESP32-S3\nSRAM / PSRAM: ...");
     lv_obj_set_style_text_font(s_lbl_sys_hw, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_sys_hw, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 4, 0);
-    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 28);
+    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 3, 0);
+    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 24);
 
     s_lbl_ota_info = lv_label_create(c_sys);
     lv_label_set_text(s_lbl_ota_info, "Checking OTA...");
     lv_obj_set_style_text_font(s_lbl_ota_info, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_ota_info, COL_MUTED, 0);
-    lv_obj_set_style_text_line_space(s_lbl_ota_info, 4, 0);
+    lv_obj_set_style_text_line_space(s_lbl_ota_info, 3, 0);
     lv_obj_set_width(s_lbl_ota_info, 310);
     lv_label_set_long_mode(s_lbl_ota_info, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 102);
+    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 88);
 
-    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 40,
+    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 36,
                                    COL_BLUE, COL_BG, on_switch_slot_click, NULL);
-    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -48);
+    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -42);
 
-    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 40,
+    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 36,
                                  COL_RED, COL_TEXT, on_reboot_click, NULL);
     lv_obj_align(b_reb, LV_ALIGN_BOTTOM_MID, 0, 0);
 
-    /* Right Bottom: Extra Group (336 x 80) */
-    lv_obj_t *c_ext = create_card(p, "Extra", 336, 80);
+    /* Right Bottom: Extra Group (336 x 142) */
+    lv_obj_t *c_ext = create_card(p, "Extra", 336, 142);
     lv_obj_align(c_ext, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
     lv_obj_t *l_bud = lv_label_create(c_ext);
     lv_label_set_text(l_bud, "Buddy (Bambuddy)");
-    lv_obj_set_style_text_font(l_bud, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(l_bud, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(l_bud, COL_TEXT, 0);
-    lv_obj_align(l_bud, LV_ALIGN_BOTTOM_LEFT, 0, -6);
+    lv_obj_align(l_bud, LV_ALIGN_TOP_LEFT, 0, 26);
 
     lv_obj_t *sw_bud = lv_switch_create(c_ext);
+    lv_obj_set_size(sw_bud, 46, 24);
     if (bambuddy_client_is_enabled()) {
         lv_obj_add_state(sw_bud, LV_STATE_CHECKED);
     }
-    lv_obj_align(sw_bud, LV_ALIGN_BOTTOM_RIGHT, 0, -2);
+    lv_obj_align(sw_bud, LV_ALIGN_TOP_RIGHT, 0, 22);
     lv_obj_add_event_cb(sw_bud, on_buddy_toggle, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *l_br = lv_label_create(c_ext);
+    lv_label_set_text(l_br, "Branch Plus");
+    lv_obj_set_style_text_font(l_br, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(l_br, COL_TEXT, 0);
+    lv_obj_align(l_br, LV_ALIGN_TOP_LEFT, 0, 62);
+
+    lv_obj_t *sw_br = lv_switch_create(c_ext);
+    lv_obj_set_size(sw_br, 46, 24);
+    if (branch_client_is_enabled()) {
+        lv_obj_add_state(sw_br, LV_STATE_CHECKED);
+    }
+    lv_obj_align(sw_br, LV_ALIGN_TOP_RIGHT, 0, 58);
+    lv_obj_add_event_cb(sw_br, on_branch_toggle, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *l_br_note = lv_label_create(c_ext);
+    lv_label_set_text(l_br_note, "Needs github.com/Rehaell/pandabranchcustom");
+    lv_obj_set_style_text_font(l_br_note, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(l_br_note, COL_MUTED, 0);
+    lv_obj_set_width(l_br_note, 310);
+    lv_label_set_long_mode(l_br_note, LV_LABEL_LONG_DOT);
+    lv_obj_align(l_br_note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 }
 
 /* ---------------- Public Entrypoint ---------------- */
@@ -2436,18 +2811,21 @@ esp_err_t ui_dashboard_init(void)
     lv_obj_set_style_pad_row(rail, 6, 0);
     lv_obj_clear_flag(rail, LV_OBJ_FLAG_SCROLLABLE);
 
-    bool buddy_en = bambuddy_client_is_enabled();
+    bool buddy_en  = bambuddy_client_is_enabled();
+    bool branch_en = branch_client_is_enabled();
     const char *nav_labels[NUM_PAGES] = {
         LV_SYMBOL_HOME "\nHome",
         LV_SYMBOL_SETTINGS "\nControl",
         LV_SYMBOL_LIST "\nAMS",
         LV_SYMBOL_EYE_OPEN "\nBuddy",
+        LV_SYMBOL_CHARGE "\nBranch",
         LV_SYMBOL_WIFI "\nPrinters",
         LV_SYMBOL_EDIT "\nSettings",
     };
-    lv_coord_t nav_h = buddy_en ? 64 : 78;
+    int vis_nav = 5 + (buddy_en ? 1 : 0) + (branch_en ? 1 : 0);
+    lv_coord_t nav_h = (lv_coord_t)((424 - (vis_nav - 1) * 6) / vis_nav);
     for (int i = 0; i < NUM_PAGES; i++) {
-        if (i == 3 && !buddy_en) {
+        if ((i == 3 && !buddy_en) || (i == 4 && !branch_en)) {
             s_nav_btns[i] = NULL;
             continue;
         }
@@ -2459,7 +2837,7 @@ esp_err_t ui_dashboard_init(void)
 
     /* Main Content Container (704 x 436) */
     for (int i = 0; i < NUM_PAGES; i++) {
-        if (i == 3 && !buddy_en) {
+        if ((i == 3 && !buddy_en) || (i == 4 && !branch_en)) {
             s_pages[i] = NULL;
             continue;
         }
@@ -2479,8 +2857,11 @@ esp_err_t ui_dashboard_init(void)
     if (buddy_en) {
         build_buddy_page(s_pages[3]);
     }
-    build_printers_page(s_pages[4]);
-    build_settings_page(s_pages[5]);
+    if (branch_en) {
+        build_branch_page(s_pages[4]);
+    }
+    build_printers_page(s_pages[5]);
+    build_settings_page(s_pages[6]);
 
     select_page(0);
     refresh_power_buttons();

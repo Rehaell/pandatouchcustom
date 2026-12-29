@@ -5,6 +5,7 @@
 #include "bambu/bambu_store.h"
 #include "bambu/bambu_thumb.h"
 #include "bambu/bambuddy_client.h"
+#include "bambu/branch_client.h"
 #include "drivers/backlight.h"
 #include "drivers/sensor_aht30.h"
 #include "drivers/wifi_manager.h"
@@ -311,6 +312,38 @@ static esp_err_t handle_api_state_get(httpd_req_t *req)
         }
     }
 
+    /* Panda Branch Plus status & config */
+    cJSON *jbr = cJSON_AddObjectToObject(root, "branch");
+    bool branch_en = branch_client_is_enabled();
+    cJSON_AddBoolToObject(jbr, "enabled", branch_en);
+    if (branch_en) {
+        branch_status_t brst;
+        branch_cfg_t brcfg;
+        branch_client_get_status(&brst);
+        branch_client_get_config(&brcfg);
+        cJSON_AddBoolToObject(jbr, "configured", brst.configured);
+        cJSON_AddBoolToObject(jbr, "online", brst.online);
+        cJSON_AddStringToObject(jbr, "mode", brcfg.mode == BRANCH_MODE_ESPHOME ? "esphome" : "direct");
+        cJSON_AddStringToObject(jbr, "host", brcfg.host);
+        cJSON_AddStringToObject(jbr, "error", brst.error_msg);
+
+        cJSON *ju = cJSON_AddArrayToObject(jbr, "usb");
+        cJSON *jm = cJSON_AddArrayToObject(jbr, "mx24v");
+        for (int i = 0; i < BRANCH_PORT_COUNT; i++) {
+            cJSON *u = cJSON_CreateObject();
+            cJSON_AddNumberToObject(u, "id", i + 1);
+            cJSON_AddBoolToObject(u, "on", ((brst.usb_on_mask >> i) & 1) != 0);
+            cJSON_AddBoolToObject(u, "err", ((brst.usb_err_mask >> i) & 1) != 0);
+            cJSON_AddItemToArray(ju, u);
+
+            cJSON *m = cJSON_CreateObject();
+            cJSON_AddNumberToObject(m, "id", i + 1);
+            cJSON_AddBoolToObject(m, "on", ((brst.mx24v_on_mask >> i) & 1) != 0);
+            cJSON_AddBoolToObject(m, "err", ((brst.mx24v_err_mask >> i) & 1) != 0);
+            cJSON_AddItemToArray(jm, m);
+        }
+    }
+
     char *out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!out) {
@@ -459,6 +492,38 @@ static esp_err_t handle_api_cmd_post(httpd_req_t *req)
         httpd_resp_sendstr(req, en ? "Buddy enabled. Rebooting..." : "Buddy disabled & unloaded. Rebooting...");
         schedule_reboot();
         return ESP_OK;
+    } else if (strcmp(cmd, "set_branch_enabled") == 0) {
+        const cJSON *je = cJSON_GetObjectItem(root, "enabled");
+        bool en = cJSON_IsTrue(je);
+        branch_client_set_enabled(en);
+        cJSON_Delete(root);
+        httpd_resp_sendstr(req, en ? "Branch Plus enabled. Rebooting..." : "Branch Plus disabled & unloaded. Rebooting...");
+        schedule_reboot();
+        return ESP_OK;
+    } else if (strcmp(cmd, "set_branch_config") == 0) {
+        const cJSON *jm = cJSON_GetObjectItem(root, "mode");
+        const cJSON *jh = cJSON_GetObjectItem(root, "host");
+        branch_mode_t mode = (cJSON_IsString(jm) && jm->valuestring && strcmp(jm->valuestring, "esphome") == 0)
+                             ? BRANCH_MODE_ESPHOME : BRANCH_MODE_DIRECT;
+        const char *host = (cJSON_IsString(jh) && jh->valuestring) ? jh->valuestring : "";
+        err = branch_client_set_config(mode, host);
+    } else if (strcmp(cmd, "branch_port") == 0) {
+        const cJSON *jt = cJSON_GetObjectItem(root, "type");
+        const cJSON *ji = cJSON_GetObjectItem(root, "id");
+        const cJSON *jo = cJSON_GetObjectItem(root, "on");
+        bool is_24v = (cJSON_IsString(jt) && jt->valuestring && strcmp(jt->valuestring, "mx24v") == 0);
+        int id = cJSON_IsNumber(ji) ? ji->valueint : 1;
+        bool on = cJSON_IsBool(jo) ? cJSON_IsTrue(jo) : (cJSON_IsNumber(jo) && jo->valueint != 0);
+        err = branch_client_set_port(is_24v, (uint8_t)id, on);
+    } else if (strcmp(cmd, "branch_all") == 0) {
+        const cJSON *jt = cJSON_GetObjectItem(root, "type");
+        const cJSON *jo = cJSON_GetObjectItem(root, "on");
+        bool is_24v = (cJSON_IsString(jt) && jt->valuestring && strcmp(jt->valuestring, "mx24v") == 0);
+        bool on = cJSON_IsBool(jo) ? cJSON_IsTrue(jo) : (cJSON_IsNumber(jo) && jo->valueint != 0);
+        err = branch_client_set_all(is_24v, on);
+    } else if (strcmp(cmd, "refresh_branch") == 0) {
+        branch_client_refresh();
+        err = ESP_OK;
     } else if (strcmp(cmd, "select_printer") == 0) {
         const cJSON *v = cJSON_GetObjectItem(root, "slot");
         if (cJSON_IsNumber(v) && v->valueint >= 0 && v->valueint < BAMBU_MAX_PRINTERS) {

@@ -114,6 +114,7 @@ progress{width:100%;height:16px;margin-top:8px}
     <button id="nav-control" onclick="showPage('control',this)">Control</button>
     <button id="nav-ams" onclick="showPage('ams',this)">AMS</button>
     <button id="nav-buddy" onclick="showPage('buddy',this)">Buddy</button>
+    <button id="nav-branch" onclick="showPage('branch',this)">Branch</button>
     <button id="nav-printers" onclick="showPage('printers',this)">Printers</button>
     <button id="nav-settings" onclick="showPage('settings',this)">Settings &amp; OTA</button>
   </nav>
@@ -348,6 +349,44 @@ progress{width:100%;height:16px;margin-top:8px}
       </div>
     </section>
 
+    <!-- BRANCH PLUS -->
+    <section id="page-branch" class="page">
+      <div class="card between" style="margin-bottom:12px">
+        <div class="row">
+          <strong style="font-size:16px">Panda Branch Plus</strong>
+          <span id="branchBadge" class="pill">Not Configured</span>
+          <span id="branchModePill" class="pill">Direct</span>
+          <span id="branchHost" class="muted"></span>
+        </div>
+        <div class="row">
+          <button class="btn" onclick="sendCmd({cmd:'refresh_branch'})" title="Refresh">&#x21BB; Refresh</button>
+          <button class="btn accent" onclick="openBranchModal()" title="Configure Branch Plus">&#x2699;</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:12px">
+        <div class="between" style="margin-bottom:10px">
+          <h3 style="margin:0">5V USB Type-C Outputs</h3>
+          <div class="row">
+            <button class="btn accent" style="padding:5px 10px;font-size:12px" onclick="sendCmd({cmd:'branch_all',type:'usb',on:true})">All ON</button>
+            <button class="btn" style="padding:5px 10px;font-size:12px" onclick="sendCmd({cmd:'branch_all',type:'usb',on:false})">All OFF</button>
+          </div>
+        </div>
+        <div id="branchUsbGrid" style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px"></div>
+      </div>
+
+      <div class="card">
+        <div class="between" style="margin-bottom:10px">
+          <h3 style="margin:0">24V MX3.0 Outputs</h3>
+          <div class="row">
+            <button class="btn blue" style="padding:5px 10px;font-size:12px" onclick="sendCmd({cmd:'branch_all',type:'mx24v',on:true})">All ON</button>
+            <button class="btn" style="padding:5px 10px;font-size:12px" onclick="sendCmd({cmd:'branch_all',type:'mx24v',on:false})">All OFF</button>
+          </div>
+        </div>
+        <div id="branchMxGrid" style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px"></div>
+      </div>
+    </section>
+
     <!-- PRINTERS -->
     <section id="page-printers" class="page">
       <div class="grid-eq">
@@ -419,14 +458,21 @@ progress{width:100%;height:16px;margin-top:8px}
             <progress id="otaProg" value="0" max="100" style="height:10px"></progress>
             <div id="otaMsg" class="muted" style="margin-top:4px;font-size:12px"></div>
           </div>
-          <div class="card" style="flex:1;display:flex;flex-direction:column;justify-content:center">
-            <h3>Extra</h3>
+          <div class="card" style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:12px">
+            <h3 style="margin-bottom:0">Extra</h3>
             <div class="between">
               <div>
                 <strong>Buddy</strong>
                 <div class="muted" style="font-size:12px">Enable Bambuddy screen &amp; integration. Disabling reboots and unloads Bambuddy to save RAM and increase speed.</div>
               </div>
               <label class="switch" style="margin:0;flex-shrink:0"><input id="swBuddy" type="checkbox" onchange="toggleBuddy(this.checked)"><span class="slider-sw"></span></label>
+            </div>
+            <div class="between" style="border-top:1px solid var(--border);padding-top:10px">
+              <div>
+                <strong>Branch Plus</strong>
+                <div class="muted" style="font-size:12px">Control Panda Branch Plus 5V USB &amp; 24V MX3.0 ports. Board must be flashed with <a href="https://github.com/Rehaell/pandabranchcustom" target="_blank" style="color:var(--blue)">github.com/Rehaell/pandabranchcustom</a>. Disabling reboots &amp; unloads to save RAM.</div>
+              </div>
+              <label class="switch" style="margin:0;flex-shrink:0"><input id="swBranch" type="checkbox" onchange="toggleBranch(this.checked)"><span class="slider-sw"></span></label>
             </div>
           </div>
         </div>
@@ -468,6 +514,25 @@ progress{width:100%;height:16px;margin-top:8px}
     <div class="between">
       <button class="btn" onclick="closeModal('buddyModal')">Cancel</button>
       <button class="btn accent" onclick="saveBuddy()">Save &amp; Sync</button>
+    </div>
+  </div>
+</div>
+
+<!-- Branch Plus Config Modal -->
+<div id="branchModal" class="modal-bg" onclick="if(event.target===this)closeModal('branchModal')">
+  <div class="modal">
+    <h3>Configure Panda Branch Plus</h3>
+    <label>Firmware Mode</label>
+    <div class="row" style="margin-bottom:8px">
+      <button id="brModeDirect" class="btn accent" style="flex:1" onclick="selectBranchMode('direct')">Direct (ESP-IDF)</button>
+      <button id="brModeEsphome" class="btn" style="flex:1" onclick="selectBranchMode('esphome')">ESPHome</button>
+    </div>
+    <label>Board IP / Host</label>
+    <input id="brHost" type="text" placeholder="192.168.1.60">
+    <p class="muted" style="color:var(--amber);margin:6px 0 14px">Board must be flashed with <a href="https://github.com/Rehaell/pandabranchcustom" target="_blank" style="color:var(--blue)">github.com/Rehaell/pandabranchcustom</a>.</p>
+    <div class="between">
+      <button class="btn" onclick="closeModal('branchModal')">Cancel</button>
+      <button class="btn accent" onclick="saveBranch()">Save &amp; Sync</button>
     </div>
   </div>
 </div>
@@ -608,6 +673,27 @@ function saveBuddy(){
 }
 function toggleBuddy(en){
   sendCmd({cmd:'set_buddy_enabled', enabled:en});
+}
+let branchEditMode = 'direct';
+function selectBranchMode(m){
+  branchEditMode = (m === 'esphome') ? 'esphome' : 'direct';
+  document.getElementById('brModeDirect').className  = branchEditMode==='direct'  ? 'btn accent' : 'btn';
+  document.getElementById('brModeEsphome').className = branchEditMode==='esphome' ? 'btn accent' : 'btn';
+}
+function openBranchModal(){
+  if(S && S.branch){
+    selectBranchMode(S.branch.mode || 'direct');
+    document.getElementById('brHost').value = S.branch.host || '';
+  }
+  document.getElementById('branchModal').classList.add('open');
+}
+function saveBranch(){
+  const host = document.getElementById('brHost').value.trim();
+  sendCmd({cmd:'set_branch_config', mode:branchEditMode, host});
+  closeModal('branchModal');
+}
+function toggleBranch(en){
+  sendCmd({cmd:'set_branch_enabled', enabled:en});
 }
 function deletePrinterSlot(slot){
   if(confirm('Delete saved printer in Slot '+(slot+1)+'?')) sendCmd({cmd:'delete_printer', slot});
@@ -844,6 +930,47 @@ function render(d){
           ? b.archives.map(x=>`<div class="list-item"><span>${x.name}</span><span class="pill">${x.status}</span></div>`).join('')
           : 'No recent archives';
       }
+    }
+  }
+  /* Panda Branch Plus */
+  if(d.branch){
+    const br = d.branch;
+    const swbr = document.getElementById('swBranch');
+    if(swbr) swbr.checked = !!br.enabled;
+    const nbr = document.getElementById('nav-branch');
+    if(nbr) nbr.style.display = br.enabled ? '' : 'none';
+    if(!br.enabled){
+      const pbr = document.getElementById('page-branch');
+      if(pbr && pbr.classList.contains('active')) showPage('settings', document.getElementById('nav-settings'));
+    } else {
+      const bg = document.getElementById('branchBadge');
+      document.getElementById('branchModePill').textContent = br.mode === 'esphome' ? 'ESPHome' : 'Direct';
+      document.getElementById('branchHost').textContent = br.host || '';
+      if(!br.configured){
+        bg.textContent = 'Not Configured'; bg.className = 'pill warn';
+      } else if(!br.online){
+        bg.textContent = br.error ? ('Offline: ' + br.error) : 'Offline'; bg.className = 'pill err';
+      } else {
+        bg.textContent = 'Online'; bg.className = 'pill ok';
+      }
+      const usbSpecs = ['5V / 1.5A','5V / 1.5A','5V / 1.5A','5V / 1.5A','5V / 5.0A'];
+      const renderRail = (elId, arr, type, lbl, colCls) => {
+        const el = document.getElementById(elId);
+        if(!el || !arr) return;
+        el.innerHTML = arr.map((pt, idx) => {
+          const spec = type==='usb' ? usbSpecs[idx] : '24V / 2.0A';
+          const bdr  = pt.err ? '2px solid var(--red)' : (pt.on ? ('2px solid var(--'+(type==='usb'?'accent':'blue')+')') : '1px solid var(--border)');
+          const bgc  = pt.err ? '#3b161c' : 'var(--bg)';
+          return `<div style="background:${bgc};border:${bdr};border-radius:10px;padding:10px;text-align:center;display:flex;flex-direction:column;gap:6px">
+            <strong>${lbl} ${pt.id}</strong>
+            <span class="muted" style="font-size:11px">${spec}</span>
+            ${pt.err ? '<span style="color:var(--red);font-size:11px;font-weight:700">&#x26A0; OVERCURRENT FAULT</span>' : '<span class="muted" style="font-size:11px;color:var(--accent)">NORMAL</span>'}
+            <button class="btn ${pt.on?colCls:''}" style="width:100%" onclick="sendCmd({cmd:'branch_port',type:'${type}',id:${pt.id},on:${!pt.on}})">${pt.on?'ON':'OFF'}</button>
+          </div>`;
+        }).join('');
+      };
+      renderRail('branchUsbGrid', br.usb, 'usb', '5V-OUT', 'accent');
+      renderRail('branchMxGrid', br.mx24v, 'mx24v', '24V-OUT', 'blue');
     }
   }
   document.getElementById('otaCurVer').textContent = (d.fw_name || 'PandaTouch Custom') + ' v' + d.fw_version;

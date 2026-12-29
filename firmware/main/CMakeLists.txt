@@ -12,6 +12,7 @@ idf_component_register(
         "bambu/bambu_mqtt.c"
         "bambu/bambu_thumb.c"
         "bambu/bambuddy_client.c"
+        "bambu/branch_client.c"
         "ui/ui_dashboard.c"
     INCLUDE_DIRS
         "."

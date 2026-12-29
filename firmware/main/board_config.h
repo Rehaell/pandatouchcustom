@@ -19,7 +19,7 @@
 
 /* ---------------- Firmware Metadata ---------------- */
 #define PANDA_FW_NAME              "PandaTouch Custom"
-#define PANDA_FW_VERSION           "0.10.10"
+#define PANDA_FW_VERSION           "0.11.1"
 
 /* ---------------- Display (800x480 16-bit RGB565 DE Mode) ---------------- */
 #define PANDA_LCD_H_RES            800
