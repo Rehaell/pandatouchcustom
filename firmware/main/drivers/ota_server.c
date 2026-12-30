@@ -6,6 +6,7 @@
 #include "bambu/bambu_thumb.h"
 #include "bambu/bambuddy_client.h"
 #include "bambu/branch_client.h"
+#include "bambu/cam_snaps.h"
 #include "drivers/backlight.h"
 #include "drivers/sensor_aht30.h"
 #include "drivers/wifi_manager.h"
@@ -344,6 +345,27 @@ static esp_err_t handle_api_state_get(httpd_req_t *req)
         }
     }
 
+    /* Cam Snaps status & config */
+    cJSON *jcs = cJSON_AddObjectToObject(root, "camsnaps");
+    bool cs_en = cam_snaps_is_enabled();
+    cJSON_AddBoolToObject(jcs, "enabled", cs_en);
+    if (cs_en) {
+        cam_snaps_status_t csst;
+        cam_snaps_cfg_t cscfg;
+        cam_snaps_get_status(&csst);
+        cam_snaps_get_config(&cscfg);
+        cJSON_AddBoolToObject(jcs, "configured", csst.configured);
+        cJSON_AddBoolToObject(jcs, "online", csst.online);
+        cJSON_AddBoolToObject(jcs, "ready", csst.ready);
+        cJSON_AddBoolToObject(jcs, "is_jpeg", csst.is_jpeg);
+        cJSON_AddNumberToObject(jcs, "ver", (double)csst.ver);
+        cJSON_AddNumberToObject(jcs, "width", csst.width);
+        cJSON_AddNumberToObject(jcs, "height", csst.height);
+        cJSON_AddStringToObject(jcs, "url", cscfg.url);
+        cJSON_AddNumberToObject(jcs, "interval", cscfg.interval_sec);
+        cJSON_AddStringToObject(jcs, "error", csst.error_msg);
+    }
+
     char *out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!out) {
@@ -524,6 +546,23 @@ static esp_err_t handle_api_cmd_post(httpd_req_t *req)
     } else if (strcmp(cmd, "refresh_branch") == 0) {
         branch_client_refresh();
         err = ESP_OK;
+    } else if (strcmp(cmd, "set_camsnaps_enabled") == 0) {
+        const cJSON *je = cJSON_GetObjectItem(root, "enabled");
+        bool en = cJSON_IsTrue(je);
+        cam_snaps_set_enabled(en);
+        cJSON_Delete(root);
+        httpd_resp_sendstr(req, en ? "Cam Snaps enabled. Rebooting..." : "Cam Snaps disabled & unloaded. Rebooting...");
+        schedule_reboot();
+        return ESP_OK;
+    } else if (strcmp(cmd, "set_camsnaps_config") == 0) {
+        const cJSON *ju = cJSON_GetObjectItem(root, "url");
+        const cJSON *ji = cJSON_GetObjectItem(root, "interval");
+        const char *url = (cJSON_IsString(ju) && ju->valuestring) ? ju->valuestring : "";
+        uint16_t iv = cJSON_IsNumber(ji) ? (uint16_t)ji->valueint : 5;
+        err = cam_snaps_set_config(url, iv);
+    } else if (strcmp(cmd, "refresh_camsnaps") == 0) {
+        cam_snaps_refresh();
+        err = ESP_OK;
     } else if (strcmp(cmd, "select_printer") == 0) {
         const cJSON *v = cJSON_GetObjectItem(root, "slot");
         if (cJSON_IsNumber(v) && v->valueint >= 0 && v->valueint < BAMBU_MAX_PRINTERS) {
@@ -585,6 +624,23 @@ static esp_err_t handle_thumb_get(httpd_req_t *req)
     bool is_jpeg = false;
     if (bambu_thumb_copy_image(&img, &len, &is_jpeg) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "No thumbnail");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, is_jpeg ? "image/jpeg" : "image/png");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t ret = httpd_resp_send(req, (const char *)img, (ssize_t)len);
+    free(img);
+    return ret;
+}
+
+/* ---------------- GET /api/camsnap ---------------- */
+static esp_err_t handle_camsnap_get(httpd_req_t *req)
+{
+    uint8_t *img = NULL;
+    size_t len = 0;
+    bool is_jpeg = false;
+    if (cam_snaps_copy_image(&img, &len, &is_jpeg) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "No snapshot");
         return ESP_FAIL;
     }
     httpd_resp_set_type(req, is_jpeg ? "image/jpeg" : "image/png");
@@ -768,7 +824,7 @@ esp_err_t ota_server_init(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port       = 80;
-    cfg.max_uri_handlers  = 10;
+    cfg.max_uri_handlers  = 12;
     cfg.recv_wait_timeout = 15;
     cfg.send_wait_timeout = 15;
     cfg.stack_size        = 8192;
@@ -783,6 +839,7 @@ esp_err_t ota_server_init(void)
         { .uri = "/",                 .method = HTTP_GET,  .handler = handle_index_get        },
         { .uri = "/api/state",        .method = HTTP_GET,  .handler = handle_api_state_get    },
         { .uri = "/api/thumbnail.png",.method = HTTP_GET,  .handler = handle_thumb_get        },
+        { .uri = "/api/camsnap",      .method = HTTP_GET,  .handler = handle_camsnap_get      },
         { .uri = "/api/idle.png",     .method = HTTP_GET,  .handler = handle_idle_png_get     },
         { .uri = "/api/cmd",          .method = HTTP_POST, .handler = handle_api_cmd_post     },
         { .uri = "/printers",         .method = HTTP_POST, .handler = handle_printers_post    },

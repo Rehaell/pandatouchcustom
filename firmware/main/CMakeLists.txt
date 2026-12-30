@@ -13,6 +13,7 @@ idf_component_register(
         "bambu/bambu_thumb.c"
         "bambu/bambuddy_client.c"
         "bambu/branch_client.c"
+        "bambu/cam_snaps.c"
         "ui/ui_dashboard.c"
     INCLUDE_DIRS
         "."

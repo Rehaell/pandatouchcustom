@@ -115,6 +115,7 @@ progress{width:100%;height:16px;margin-top:8px}
     <button id="nav-ams" onclick="showPage('ams',this)">AMS</button>
     <button id="nav-buddy" onclick="showPage('buddy',this)">Buddy</button>
     <button id="nav-branch" onclick="showPage('branch',this)">Branch</button>
+    <button id="nav-snaps" onclick="showPage('snaps',this)">Snaps</button>
     <button id="nav-printers" onclick="showPage('printers',this)">Printers</button>
     <button id="nav-settings" onclick="showPage('settings',this)">Settings &amp; OTA</button>
   </nav>
@@ -140,8 +141,8 @@ progress{width:100%;height:16px;margin-top:8px}
         </div>
 
         <div class="card">
-          <h3>Current Layer</h3>
-          <div class="thumb-box">
+          <h3 id="homeThumbHdr">Current Layer</h3>
+          <div id="homeThumbBox" class="thumb-box" onclick="openSnapLightbox()">
             <img id="jobThumb" src="/api/idle.png" alt="Current layer">
           </div>
         </div>
@@ -387,6 +388,47 @@ progress{width:100%;height:16px;margin-top:8px}
       </div>
     </section>
 
+    <!-- CAM SNAPS -->
+    <section id="page-snaps" class="page">
+      <div class="card between" style="margin-bottom:12px">
+        <div class="row">
+          <strong style="font-size:16px">Cam Snaps</strong>
+          <span id="snapsBadge" class="pill">Not Configured</span>
+          <span id="snapsRes" class="muted"></span>
+        </div>
+        <button class="btn" onclick="sendCmd({cmd:'refresh_camsnaps'})" title="Refresh">&#x21BB; Refresh</button>
+      </div>
+
+      <div class="card" style="margin-bottom:12px">
+        <h3>Snapshot Source (LAN)</h3>
+        <div class="row" style="gap:8px;align-items:flex-end">
+          <div style="flex:1;min-width:220px">
+            <label style="margin-top:0">Direct Snapshot URL (JPEG or PNG)</label>
+            <input id="csUrl" type="text" placeholder="http://192.168.1.50:1984/api/frame.jpeg?src=printer">
+          </div>
+          <div style="width:120px">
+            <label style="margin-top:0">Refresh</label>
+            <select id="csInterval">
+              <option value="2">2 sec</option>
+              <option value="5" selected>5 sec</option>
+              <option value="10">10 sec</option>
+              <option value="30">30 sec</option>
+            </select>
+          </div>
+          <button class="btn accent" onclick="saveCamSnaps()">Save &amp; Fetch</button>
+        </div>
+        <div class="muted" style="margin-top:8px;font-size:12px">When configured, this snapshot replaces the Home screen thumbnail (cropped to fill) and opens full-size when clicked.</div>
+      </div>
+
+      <div class="card">
+        <h3>Live Snapshot Preview <span class="muted" style="text-transform:none;font-weight:400">(click to enlarge)</span></h3>
+        <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;min-height:280px;max-height:460px;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer" onclick="openSnapLightbox()">
+          <img id="snapsPreview" src="" alt="Camera snapshot" style="max-width:100%;max-height:450px;object-fit:contain;display:none">
+          <span id="snapsEmpty" class="muted">No snapshot loaded yet.</span>
+        </div>
+      </div>
+    </section>
+
     <!-- PRINTERS -->
     <section id="page-printers" class="page">
       <div class="grid-eq">
@@ -474,6 +516,13 @@ progress{width:100%;height:16px;margin-top:8px}
               </div>
               <label class="switch" style="margin:0;flex-shrink:0"><input id="swBranch" type="checkbox" onchange="toggleBranch(this.checked)"><span class="slider-sw"></span></label>
             </div>
+            <div class="between" style="border-top:1px solid var(--border);padding-top:10px">
+              <div>
+                <strong>Cam Snaps</strong>
+                <div class="muted" style="font-size:12px">Display a LAN camera snapshot cropped on the Home screen (click to enlarge). Disabling reboots &amp; unloads to save RAM.</div>
+              </div>
+              <label class="switch" style="margin:0;flex-shrink:0"><input id="swCamSnaps" type="checkbox" onchange="toggleCamSnaps(this.checked)"><span class="slider-sw"></span></label>
+            </div>
           </div>
         </div>
       </div>
@@ -534,6 +583,20 @@ progress{width:100%;height:16px;margin-top:8px}
       <button class="btn" onclick="closeModal('branchModal')">Cancel</button>
       <button class="btn accent" onclick="saveBranch()">Save &amp; Sync</button>
     </div>
+  </div>
+</div>
+
+<!-- Cam Snap Enlarged Lightbox Modal -->
+<div id="snapModal" class="modal-bg" onclick="if(event.target===this)closeModal('snapModal')">
+  <div class="modal" style="max-width:92vw;width:auto">
+    <div class="between" style="margin-bottom:10px">
+      <h3 id="snapModalTitle" style="margin:0">Camera Snapshot</h3>
+      <div class="row">
+        <button class="btn" style="padding:6px 10px" onclick="sendCmd({cmd:'refresh_camsnaps'})">&#x21BB; Refresh</button>
+        <button class="btn red" style="padding:6px 10px" onclick="closeModal('snapModal')">Close</button>
+      </div>
+    </div>
+    <img id="snapModalImg" src="" alt="Camera snapshot" style="max-width:86vw;max-height:78vh;object-fit:contain;border-radius:8px;display:block;margin:0 auto">
   </div>
 </div>
 
@@ -695,6 +758,20 @@ function saveBranch(){
 function toggleBranch(en){
   sendCmd({cmd:'set_branch_enabled', enabled:en});
 }
+function toggleCamSnaps(en){
+  sendCmd({cmd:'set_camsnaps_enabled', enabled:en});
+}
+function saveCamSnaps(){
+  const url = document.getElementById('csUrl').value.trim();
+  const interval = parseInt(document.getElementById('csInterval').value) || 5;
+  sendCmd({cmd:'set_camsnaps_config', url, interval});
+}
+function openSnapLightbox(){
+  if(!S || !S.camsnaps || !S.camsnaps.enabled || !S.camsnaps.configured || !S.camsnaps.ready) return;
+  document.getElementById('snapModalTitle').textContent = 'Camera Snapshot ('+S.camsnaps.width+'x'+S.camsnaps.height+')';
+  document.getElementById('snapModalImg').src = '/api/camsnap?v=' + S.camsnaps.ver;
+  document.getElementById('snapModal').classList.add('open');
+}
 function deletePrinterSlot(slot){
   if(confirm('Delete saved printer in Slot '+(slot+1)+'?')) sendCmd({cmd:'delete_printer', slot});
 }
@@ -774,23 +851,41 @@ function render(d){
     document.getElementById('homeAmbHum').textContent  = '--.- %';
   }
 
-  /* Current Layer image (or chibi cyberpunk panda when idle/finished) */
+  /* Current Layer image / Cam Snap cropped preview (or chibi cyberpunk panda when idle/finished) */
   const isPrinting = (d.printer.gcode_state === 'RUNNING' || d.printer.gcode_state === 'PAUSE' || d.printer.gcode_state === 'PREPARE');
   const img = document.getElementById('jobThumb');
-  if(!isPrinting){
-    if(lastThumbVer !== -2){
-      lastThumbVer = -2;
-      img.src = '/api/idle.png';
+  const tbox = document.getElementById('homeThumbBox');
+  const thdr = document.getElementById('homeThumbHdr');
+  const cs = d.camsnaps;
+  const useSnap = !!(cs && cs.enabled && cs.configured && cs.ready);
+  if(useSnap){
+    if(thdr) thdr.textContent = 'Cam Snap';
+    if(tbox){ tbox.style.padding = '0'; tbox.style.cursor = 'pointer'; }
+    img.style.width = '100%'; img.style.height = '100%'; img.style.objectFit = 'cover';
+    const snapKey = 'snap_' + cs.ver;
+    if(lastThumbVer !== snapKey){
+      lastThumbVer = snapKey;
+      img.src = '/api/camsnap?v=' + cs.ver;
     }
   } else {
-    if(d.thumb && d.thumb.ready){
-      if(d.thumb.ver !== lastThumbVer){
-        lastThumbVer = d.thumb.ver;
-        img.src = '/api/thumbnail.png?v=' + d.thumb.ver;
+    if(thdr) thdr.textContent = 'Current Layer';
+    if(tbox){ tbox.style.padding = '8px'; tbox.style.cursor = 'default'; }
+    img.style.width = ''; img.style.height = ''; img.style.objectFit = 'contain';
+    if(!isPrinting){
+      if(lastThumbVer !== -2){
+        lastThumbVer = -2;
+        img.src = '/api/idle.png';
       }
-    } else if(lastThumbVer !== -2){
-      lastThumbVer = -2;
-      img.src = '/api/idle.png';
+    } else {
+      if(d.thumb && d.thumb.ready){
+        if(d.thumb.ver !== lastThumbVer){
+          lastThumbVer = d.thumb.ver;
+          img.src = '/api/thumbnail.png?v=' + d.thumb.ver;
+        }
+      } else if(lastThumbVer !== -2){
+        lastThumbVer = -2;
+        img.src = '/api/idle.png';
+      }
     }
   }
 
@@ -971,6 +1066,58 @@ function render(d){
       };
       renderRail('branchUsbGrid', br.usb, 'usb', '5V-OUT', 'accent');
       renderRail('branchMxGrid', br.mx24v, 'mx24v', '24V-OUT', 'blue');
+    }
+  }
+  /* Cam Snaps */
+  if(d.camsnaps){
+    const c = d.camsnaps;
+    const swc = document.getElementById('swCamSnaps');
+    if(swc) swc.checked = !!c.enabled;
+    const nc = document.getElementById('nav-snaps');
+    if(nc) nc.style.display = c.enabled ? '' : 'none';
+    if(!c.enabled){
+      const pc = document.getElementById('page-snaps');
+      if(pc && pc.classList.contains('active')) showPage('settings', document.getElementById('nav-settings'));
+    } else {
+      const urlIn = document.getElementById('csUrl');
+      if(urlIn && document.activeElement !== urlIn && !urlIn.dataset.init){
+        urlIn.value = c.url || '';
+        urlIn.dataset.init = '1';
+      }
+      const ivSel = document.getElementById('csInterval');
+      if(ivSel && document.activeElement !== ivSel && !ivSel.dataset.init){
+        ivSel.value = String(c.interval || 5);
+        ivSel.dataset.init = '1';
+      }
+      const bg = document.getElementById('snapsBadge');
+      const rs = document.getElementById('snapsRes');
+      if(!c.configured){
+        bg.textContent = 'Not Configured'; bg.className = 'pill warn';
+        rs.textContent = '';
+      } else if(!c.online){
+        bg.textContent = c.error ? ('Offline: ' + c.error) : 'Offline'; bg.className = 'pill err';
+        rs.textContent = '';
+      } else {
+        bg.textContent = 'Online'; bg.className = 'pill ok';
+        rs.textContent = c.width + 'x' + c.height + ' ' + (c.is_jpeg ? 'JPEG' : 'PNG') + ' | ' + c.interval + 's';
+      }
+      const pv = document.getElementById('snapsPreview');
+      const em = document.getElementById('snapsEmpty');
+      if(c.ready){
+        if(pv.dataset.ver !== String(c.ver)){
+          pv.dataset.ver = String(c.ver);
+          pv.src = '/api/camsnap?v=' + c.ver;
+          const m = document.getElementById('snapModal');
+          if(m && m.classList.contains('open')){
+            document.getElementById('snapModalImg').src = '/api/camsnap?v=' + c.ver;
+          }
+        }
+        pv.style.display = 'block';
+        em.style.display = 'none';
+      } else {
+        pv.style.display = 'none';
+        em.style.display = 'inline';
+      }
     }
   }
   document.getElementById('otaCurVer').textContent = (d.fw_name || 'PandaTouch Custom') + ' v' + d.fw_version;

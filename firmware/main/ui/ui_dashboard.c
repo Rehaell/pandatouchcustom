@@ -6,6 +6,7 @@
 #include "bambu/bambu_thumb.h"
 #include "bambu/bambuddy_client.h"
 #include "bambu/branch_client.h"
+#include "bambu/cam_snaps.h"
 #include "drivers/backlight.h"
 #include "drivers/display_rgb.h"
 #include "drivers/ota_server.h"
@@ -41,7 +42,7 @@ static const char *TAG = "ui_dash";
 #define COL_TEXT        lv_color_hex(0xF1F5F9)
 #define COL_MUTED       lv_color_hex(0x94A3B8)
 
-#define NUM_PAGES 7
+#define NUM_PAGES 8
 
 /* Navigation & top bar */
 static lv_obj_t *s_pages[NUM_PAGES]     = {0};
@@ -160,6 +161,25 @@ static lv_obj_t *s_brkb                 = NULL;
 static lv_obj_t *s_br_btn_direct        = NULL;
 static lv_obj_t *s_br_btn_esphome       = NULL;
 static branch_mode_t s_br_edit_mode     = BRANCH_MODE_DIRECT;
+
+/* Cam Snaps page, lightbox & config modal */
+static lv_obj_t *s_lbl_snaps_hdr        = NULL;
+static lv_obj_t *s_lbl_snaps_meta       = NULL;
+static lv_obj_t *s_img_snaps_preview    = NULL;
+static lv_obj_t *s_snap_lightbox        = NULL;
+static lv_obj_t *s_img_snap_big         = NULL;
+static lv_obj_t *s_lbl_snap_big_hdr     = NULL;
+static lv_obj_t *s_csmodal              = NULL;
+static lv_obj_t *s_ta_csurl             = NULL;
+static lv_obj_t *s_cskb                 = NULL;
+static lv_obj_t *s_cs_iv_btns[4]        = {0};
+static uint16_t  s_cs_edit_iv           = 5;
+static uint8_t  *s_lv_snap_buf          = NULL;
+static lv_img_dsc_t s_lv_snap_dsc       = {0};
+static uint32_t  s_lv_snap_ver          = 0;
+static uint16_t  s_lv_snap_w            = 0;
+static uint16_t  s_lv_snap_h            = 0;
+static bool      s_showing_camsnap      = false;
 
 /* Settings page */
 static lv_obj_t *s_card_wifi            = NULL;
@@ -1248,6 +1268,209 @@ static void on_branch_toggle(lv_event_t *e)
     esp_restart();
 }
 
+static void on_camsnaps_toggle(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool en = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    cam_snaps_set_enabled(en);
+    esp_restart();
+}
+
+/* ---------------- Cam Snaps Lightbox & Config Modal ---------------- */
+static const uint16_t s_cs_iv_vals[4] = { 2, 5, 10, 30 };
+
+static void close_snap_lightbox(void)
+{
+    if (s_snap_lightbox) {
+        if (s_img_snap_big) lv_img_set_src(s_img_snap_big, NULL);
+        lv_obj_del(s_snap_lightbox);
+        s_snap_lightbox = NULL;
+        s_img_snap_big = NULL;
+        s_lbl_snap_big_hdr = NULL;
+    }
+}
+
+static void on_snap_lightbox_close(lv_event_t *e)
+{
+    (void)e;
+    close_snap_lightbox();
+}
+
+static void on_camsnaps_refresh_click(lv_event_t *e)
+{
+    (void)e;
+    cam_snaps_refresh();
+}
+
+static void apply_snap_to_img(lv_obj_t *img, uint32_t box_w, uint32_t box_h, bool cover)
+{
+    if (!img || !s_lv_snap_buf || s_lv_snap_w == 0 || s_lv_snap_h == 0) return;
+    uint32_t zx = (box_w * 256U) / s_lv_snap_w;
+    uint32_t zy = (box_h * 256U) / s_lv_snap_h;
+    uint32_t zoom = cover ? ((zx > zy) ? zx : zy) : ((zx < zy) ? zx : zy);
+    if (zoom < 16) zoom = 16;
+    if (zoom > 512) zoom = 512;
+    lv_img_set_zoom(img, (uint16_t)zoom);
+    lv_img_set_src(img, &s_lv_snap_dsc);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void open_snap_lightbox(lv_event_t *e)
+{
+    (void)e;
+    if (!cam_snaps_is_enabled() || !s_lv_snap_buf || s_lv_snap_w == 0 || s_lv_snap_h == 0) {
+        return;
+    }
+    close_snap_lightbox();
+
+    s_snap_lightbox = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_snap_lightbox, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_snap_lightbox, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_snap_lightbox, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(s_snap_lightbox, 0, 0);
+    lv_obj_set_style_radius(s_snap_lightbox, 0, 0);
+    lv_obj_set_style_pad_all(s_snap_lightbox, 8, 0);
+    lv_obj_clear_flag(s_snap_lightbox, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_snap_lightbox, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_snap_lightbox, on_snap_lightbox_close, LV_EVENT_CLICKED, NULL);
+
+    s_lbl_snap_big_hdr = lv_label_create(s_snap_lightbox);
+    char hbuf[48];
+    snprintf(hbuf, sizeof(hbuf), "Cam Snap (%ux%u) - tap to close", s_lv_snap_w, s_lv_snap_h);
+    lv_label_set_text(s_lbl_snap_big_hdr, hbuf);
+    lv_obj_set_style_text_font(s_lbl_snap_big_hdr, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_snap_big_hdr, COL_TEXT, 0);
+    lv_obj_align(s_lbl_snap_big_hdr, LV_ALIGN_TOP_LEFT, 6, 6);
+
+    lv_obj_t *b_ref = create_btn(s_snap_lightbox, LV_SYMBOL_REFRESH " Refresh", 104, 34,
+                                 COL_SURFACE_ALT, COL_TEXT, on_camsnaps_refresh_click, NULL);
+    lv_obj_align(b_ref, LV_ALIGN_TOP_RIGHT, -96, 0);
+
+    lv_obj_t *b_cls = create_btn(s_snap_lightbox, LV_SYMBOL_CLOSE " Close", 88, 34,
+                                 COL_RED, COL_TEXT, on_snap_lightbox_close, NULL);
+    lv_obj_align(b_cls, LV_ALIGN_TOP_RIGHT, 0, 0);
+
+    lv_obj_t *frame = lv_obj_create(s_snap_lightbox);
+    lv_obj_set_size(frame, 780, 418);
+    lv_obj_align(frame, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(frame, COL_BG, 0);
+    lv_obj_set_style_border_color(frame, COL_BORDER, 0);
+    lv_obj_set_style_border_width(frame, 1, 0);
+    lv_obj_set_style_radius(frame, 8, 0);
+    lv_obj_set_style_pad_all(frame, 0, 0);
+    lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(frame, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(frame, on_snap_lightbox_close, LV_EVENT_CLICKED, NULL);
+
+    s_img_snap_big = lv_img_create(frame);
+    lv_obj_center(s_img_snap_big);
+    apply_snap_to_img(s_img_snap_big, 770, 410, false);
+}
+
+static void close_cs_modal(void)
+{
+    if (s_csmodal) {
+        lv_obj_del(s_csmodal);
+        s_csmodal = NULL;
+        s_ta_csurl = NULL;
+        s_cskb = NULL;
+        for (int i = 0; i < 4; i++) s_cs_iv_btns[i] = NULL;
+    }
+}
+
+static void refresh_cs_iv_btns(void)
+{
+    for (int i = 0; i < 4; i++) {
+        if (!s_cs_iv_btns[i]) continue;
+        bool sel = (s_cs_edit_iv == s_cs_iv_vals[i]);
+        lv_obj_set_style_bg_color(s_cs_iv_btns[i], sel ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_cs_iv_btns[i], 0);
+        if (l) lv_obj_set_style_text_color(l, sel ? COL_BG : COL_TEXT, 0);
+    }
+}
+
+static void on_cs_iv_click(lv_event_t *e)
+{
+    s_cs_edit_iv = (uint16_t)(uintptr_t)lv_event_get_user_data(e);
+    refresh_cs_iv_btns();
+}
+
+static void on_cs_save(lv_event_t *e)
+{
+    (void)e;
+    if (!s_ta_csurl) return;
+    cam_snaps_set_config(lv_textarea_get_text(s_ta_csurl), s_cs_edit_iv);
+    close_cs_modal();
+}
+
+static void on_cs_cancel(lv_event_t *e)
+{
+    (void)e;
+    close_cs_modal();
+}
+
+static void open_cs_cfg_modal(lv_event_t *e)
+{
+    (void)e;
+    close_cs_modal();
+
+    cam_snaps_cfg_t cfg = {0};
+    cam_snaps_get_config(&cfg);
+    s_cs_edit_iv = cfg.interval_sec ? cfg.interval_sec : 5;
+
+    s_csmodal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_csmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
+    lv_obj_set_style_bg_color(s_csmodal, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_csmodal, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_csmodal, 0, 0);
+    lv_obj_set_style_radius(s_csmodal, 0, 0);
+    lv_obj_set_style_pad_all(s_csmodal, 0, 0);
+
+    lv_obj_t *box = create_card(s_csmodal, "Configure Cam Snaps", 640, 240);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 12);
+
+    lv_obj_t *lu = lv_label_create(box);
+    lv_label_set_text(lu, "Snapshot URL:");
+    lv_obj_set_style_text_color(lu, COL_MUTED, 0);
+    lv_obj_align(lu, LV_ALIGN_TOP_LEFT, 0, 32);
+
+    s_ta_csurl = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_csurl, true);
+    lv_textarea_set_placeholder_text(s_ta_csurl, "http://192.168.1.50/snapshot.jpg");
+    lv_textarea_set_text(s_ta_csurl, cfg.url);
+    lv_obj_set_size(s_ta_csurl, 480, 38);
+    lv_obj_align(s_ta_csurl, LV_ALIGN_TOP_RIGHT, 0, 24);
+
+    lv_obj_t *li = lv_label_create(box);
+    lv_label_set_text(li, "Refresh:");
+    lv_obj_set_style_text_color(li, COL_MUTED, 0);
+    lv_obj_align(li, LV_ALIGN_TOP_LEFT, 0, 82);
+
+    const char *iv_lbls[4] = { "2s", "5s", "10s", "30s" };
+    for (int i = 0; i < 4; i++) {
+        s_cs_iv_btns[i] = create_btn(box, iv_lbls[i], 76, 34, COL_SURFACE_ALT, COL_TEXT,
+                                     on_cs_iv_click, (void *)(uintptr_t)s_cs_iv_vals[i]);
+        lv_obj_align(s_cs_iv_btns[i], LV_ALIGN_TOP_LEFT, 134 + i * 84, 74);
+    }
+    refresh_cs_iv_btns();
+
+    lv_obj_t *lnote = lv_label_create(box);
+    lv_label_set_text(lnote, "Tip: Easier to paste long LAN snapshot URLs via the Web UI.");
+    lv_obj_set_style_text_font(lnote, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(lnote, COL_AMBER, 0);
+    lv_obj_align(lnote, LV_ALIGN_TOP_LEFT, 0, 122);
+
+    lv_obj_t *bs = create_btn(box, "Save", 140, 38, COL_ACCENT, COL_BG, on_cs_save, NULL);
+    lv_obj_align(bs, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_t *bc = create_btn(box, "Cancel", 120, 38, COL_SURFACE_ALT, COL_TEXT, on_cs_cancel, NULL);
+    lv_obj_align(bc, LV_ALIGN_BOTTOM_RIGHT, -150, 0);
+
+    s_cskb = lv_keyboard_create(s_csmodal);
+    lv_obj_set_size(s_cskb, PANDA_LCD_H_RES, 212);
+    lv_obj_align(s_cskb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_textarea(s_cskb, s_ta_csurl);
+}
+
 /* ---------------- Branch Plus Config Modal & Callbacks ---------------- */
 static void close_branch_modal(void)
 {
@@ -1573,20 +1796,98 @@ static void ui_refresh_cb(lv_timer_t *timer)
     uint16_t th_w = 0, th_h = 0;
     bambu_thumb_get_status(&th_ready, &th_loading, &th_jpeg, &th_ver, &th_w, &th_h);
 
-    if (!is_printing) {
-        if (!s_showing_idle) {
+    /* Cam Snaps image cache update (if enabled & configured) */
+    bool use_camsnap_home = false;
+    if (cam_snaps_is_enabled()) {
+        cam_snaps_status_t csst;
+        cam_snaps_cfg_t cscfg;
+        cam_snaps_get_status(&csst);
+        cam_snaps_get_config(&cscfg);
+
+        if (csst.ready && csst.width > 0 && csst.height > 0 && csst.ver != s_lv_snap_ver) {
+            uint8_t *new_snap = NULL;
+            size_t new_len = 0;
+            bool is_jpg = false;
+            if (cam_snaps_copy_image(&new_snap, &new_len, &is_jpg) == ESP_OK) {
+                /* Detach all widgets referencing old buffer before freeing */
+                if (s_showing_camsnap && s_img_thumb) lv_img_set_src(s_img_thumb, NULL);
+                if (s_img_snaps_preview) lv_img_set_src(s_img_snaps_preview, NULL);
+                if (s_img_snap_big)      lv_img_set_src(s_img_snap_big, NULL);
+
+                free(s_lv_snap_buf);
+                s_lv_snap_buf = new_snap;
+                s_lv_snap_ver = csst.ver;
+                s_lv_snap_w   = csst.width;
+                s_lv_snap_h   = csst.height;
+                memset(&s_lv_snap_dsc, 0, sizeof(s_lv_snap_dsc));
+                s_lv_snap_dsc.header.cf = is_jpg ? LV_IMG_CF_RAW : LV_IMG_CF_RAW_ALPHA;
+                s_lv_snap_dsc.header.w  = csst.width;
+                s_lv_snap_dsc.header.h  = csst.height;
+                s_lv_snap_dsc.data_size = (uint32_t)new_len;
+                s_lv_snap_dsc.data      = s_lv_snap_buf;
+
+                if (s_img_snaps_preview) apply_snap_to_img(s_img_snaps_preview, 650, 300, false);
+                if (s_img_snap_big) {
+                    apply_snap_to_img(s_img_snap_big, 770, 410, false);
+                    if (s_lbl_snap_big_hdr) {
+                        snprintf(buf, sizeof(buf), "Cam Snap (%ux%u) - tap to close", s_lv_snap_w, s_lv_snap_h);
+                        lv_label_set_text(s_lbl_snap_big_hdr, buf);
+                    }
+                }
+                if (s_showing_camsnap && s_img_thumb) {
+                    apply_snap_to_img(s_img_thumb, 174, 222, true);
+                }
+            }
+        }
+
+        if (csst.configured && s_lv_snap_buf && s_lv_snap_w > 0 && s_lv_snap_h > 0) {
+            use_camsnap_home = true;
+        }
+
+        if (s_lbl_snaps_hdr) {
+            if (!csst.configured) {
+                lv_label_set_text(s_lbl_snaps_hdr, "Cam Snaps  [Not Configured] - tap cog to set URL");
+                lv_obj_set_style_text_color(s_lbl_snaps_hdr, COL_AMBER, 0);
+                if (s_lbl_snaps_meta) lv_label_set_text(s_lbl_snaps_meta, "No snapshot URL configured.");
+                if (s_img_snaps_preview) lv_obj_add_flag(s_img_snaps_preview, LV_OBJ_FLAG_HIDDEN);
+            } else if (!csst.online) {
+                snprintf(buf, sizeof(buf), "Cam Snaps  [Offline: %s]",
+                         csst.error_msg[0] ? csst.error_msg : "Connecting...");
+                lv_label_set_text(s_lbl_snaps_hdr, buf);
+                lv_obj_set_style_text_color(s_lbl_snaps_hdr, COL_RED, 0);
+                if (s_lbl_snaps_meta) lv_label_set_text(s_lbl_snaps_meta, cscfg.url);
+            } else {
+                snprintf(buf, sizeof(buf), "Cam Snaps  [Online | %ux%u %s | %us]",
+                         csst.width, csst.height, csst.is_jpeg ? "JPEG" : "PNG", cscfg.interval_sec);
+                lv_label_set_text(s_lbl_snaps_hdr, buf);
+                lv_obj_set_style_text_color(s_lbl_snaps_hdr, COL_ACCENT, 0);
+                if (s_lbl_snaps_meta) lv_label_set_text(s_lbl_snaps_meta, cscfg.url);
+            }
+        }
+    }
+
+    if (use_camsnap_home) {
+        if (!s_showing_camsnap) {
+            s_showing_camsnap = true;
+            s_showing_idle = false;
+            apply_snap_to_img(s_img_thumb, 174, 222, true);
+        }
+    } else if (!is_printing) {
+        if (s_showing_camsnap || !s_showing_idle) {
+            s_showing_camsnap = false;
             s_showing_idle = true;
             lv_img_set_zoom(s_img_thumb, 256);
             lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
             lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
         }
     } else {
-        if (s_showing_idle || th_ver != s_lv_thumb_ver) {
+        if (s_showing_camsnap || s_showing_idle || th_ver != s_lv_thumb_ver) {
             if (th_ready && th_w > 0 && th_h > 0) {
                 uint8_t *new_img = NULL;
                 size_t new_len = 0;
                 bool is_jpg = false;
                 if (bambu_thumb_copy_image(&new_img, &new_len, &is_jpg) == ESP_OK) {
+                    s_showing_camsnap = false;
                     s_showing_idle = false;
                     s_lv_thumb_ver = th_ver;
                     lv_img_set_src(s_img_thumb, NULL);
@@ -1608,7 +1909,8 @@ static void ui_refresh_cb(lv_timer_t *timer)
                     lv_img_set_src(s_img_thumb, &s_lv_png_dsc);
                     lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
                 }
-            } else if (!s_showing_idle) {
+            } else if (!s_showing_idle || s_showing_camsnap) {
+                s_showing_camsnap = false;
                 s_showing_idle = true;
                 lv_img_set_zoom(s_img_thumb, 256);
                 lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
@@ -1974,10 +2276,13 @@ static void build_home_page(lv_obj_t *p)
     lv_obj_set_style_border_color(th_frame, COL_BORDER, 0);
     lv_obj_set_style_border_width(th_frame, 1, 0);
     lv_obj_set_style_radius(th_frame, 8, 0);
-    lv_obj_set_style_pad_all(th_frame, 4, 0);
+    lv_obj_set_style_pad_all(th_frame, 2, 0);
     lv_obj_clear_flag(th_frame, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(th_frame, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(th_frame, open_snap_lightbox, LV_EVENT_CLICKED, NULL);
 
     s_img_thumb = lv_img_create(th_frame);
+    lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_CLICKABLE);
     lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
     lv_obj_center(s_img_thumb);
     s_showing_idle = true;
@@ -2599,6 +2904,56 @@ static void build_branch_page(lv_obj_t *p)
     }
 }
 
+static void build_snaps_page(lv_obj_t *p)
+{
+    /* Header Bar (684 x 50) */
+    lv_obj_t *hdr = create_card(p, NULL, 684, 50);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 0);
+
+    s_lbl_snaps_hdr = lv_label_create(hdr);
+    lv_label_set_text(s_lbl_snaps_hdr, "Cam Snaps  [Not Configured]");
+    lv_obj_set_style_text_font(s_lbl_snaps_hdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_snaps_hdr, COL_AMBER, 0);
+    lv_obj_set_width(s_lbl_snaps_hdr, 500);
+    lv_label_set_long_mode(s_lbl_snaps_hdr, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_snaps_hdr, LV_ALIGN_LEFT_MID, 2, 0);
+
+    lv_obj_t *b_ref = create_btn(hdr, LV_SYMBOL_REFRESH, 40, 32, COL_SURFACE_ALT, COL_TEXT, on_camsnaps_refresh_click, NULL);
+    lv_obj_align(b_ref, LV_ALIGN_RIGHT_MID, -48, 0);
+
+    lv_obj_t *b_cog = create_btn(hdr, LV_SYMBOL_SETTINGS, 40, 32, COL_ACCENT, COL_BG, open_cs_cfg_modal, NULL);
+    lv_obj_align(b_cog, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    /* Large Snapshot Preview Card (684 x 356) */
+    lv_obj_t *c_prev = create_card(p, "LAN Camera Snapshot (tap to enlarge)", 684, 356);
+    lv_obj_align(c_prev, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    lv_obj_t *frame = lv_obj_create(c_prev);
+    lv_obj_set_size(frame, 660, 294);
+    lv_obj_align(frame, LV_ALIGN_TOP_MID, 0, 20);
+    lv_obj_set_style_bg_color(frame, COL_BG, 0);
+    lv_obj_set_style_border_color(frame, COL_BORDER, 0);
+    lv_obj_set_style_border_width(frame, 1, 0);
+    lv_obj_set_style_radius(frame, 8, 0);
+    lv_obj_set_style_pad_all(frame, 0, 0);
+    lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(frame, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(frame, open_snap_lightbox, LV_EVENT_CLICKED, NULL);
+
+    s_img_snaps_preview = lv_img_create(frame);
+    lv_obj_clear_flag(s_img_snaps_preview, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(s_img_snaps_preview);
+    lv_obj_add_flag(s_img_snaps_preview, LV_OBJ_FLAG_HIDDEN);
+
+    s_lbl_snaps_meta = lv_label_create(c_prev);
+    lv_label_set_text(s_lbl_snaps_meta, "Tap the cog button to enter a LAN snapshot URL.");
+    lv_obj_set_style_text_font(s_lbl_snaps_meta, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_snaps_meta, COL_MUTED, 0);
+    lv_obj_set_width(s_lbl_snaps_meta, 656);
+    lv_label_set_long_mode(s_lbl_snaps_meta, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_lbl_snaps_meta, LV_ALIGN_BOTTOM_LEFT, 2, 0);
+}
+
 static void build_settings_page(lv_obj_t *p)
 {
     /* Left Top: Wi-Fi (dynamically shrinks when connected) */
@@ -2671,73 +3026,87 @@ static void build_settings_page(lv_obj_t *p)
         lv_obj_align(s_sleep_btns[i], LV_ALIGN_TOP_LEFT, i * 106, 132);
     }
 
-    /* Right Top: System & OTA (336 x 262) */
-    lv_obj_t *c_sys = create_card(p, "System & OTA", 336, 262);
+    /* Right Top: System & OTA (336 x 232) */
+    lv_obj_t *c_sys = create_card(p, "System & OTA", 336, 232);
     lv_obj_align(c_sys, LV_ALIGN_TOP_RIGHT, 0, 0);
 
     s_lbl_sys_hw = lv_label_create(c_sys);
     lv_label_set_text(s_lbl_sys_hw, "CPU: ESP32-S3\nSRAM / PSRAM: ...");
     lv_obj_set_style_text_font(s_lbl_sys_hw, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_sys_hw, COL_TEXT, 0);
-    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 3, 0);
-    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 24);
+    lv_obj_set_style_text_line_space(s_lbl_sys_hw, 2, 0);
+    lv_obj_align(s_lbl_sys_hw, LV_ALIGN_TOP_LEFT, 0, 22);
 
     s_lbl_ota_info = lv_label_create(c_sys);
     lv_label_set_text(s_lbl_ota_info, "Checking OTA...");
     lv_obj_set_style_text_font(s_lbl_ota_info, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_ota_info, COL_MUTED, 0);
-    lv_obj_set_style_text_line_space(s_lbl_ota_info, 3, 0);
+    lv_obj_set_style_text_line_space(s_lbl_ota_info, 2, 0);
     lv_obj_set_width(s_lbl_ota_info, 310);
     lv_label_set_long_mode(s_lbl_ota_info, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 88);
+    lv_obj_align(s_lbl_ota_info, LV_ALIGN_TOP_LEFT, 0, 78);
 
-    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 36,
+    s_btn_switch_slot = create_btn(c_sys, LV_SYMBOL_LOOP "  Boot Other OTA Slot", 310, 32,
                                    COL_BLUE, COL_BG, on_switch_slot_click, NULL);
-    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -42);
+    lv_obj_align(s_btn_switch_slot, LV_ALIGN_BOTTOM_MID, 0, -36);
 
-    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 36,
+    lv_obj_t *b_reb = create_btn(c_sys, LV_SYMBOL_POWER "  Reboot Panda Touch", 310, 32,
                                  COL_RED, COL_TEXT, on_reboot_click, NULL);
     lv_obj_align(b_reb, LV_ALIGN_BOTTOM_MID, 0, 0);
 
-    /* Right Bottom: Extra Group (336 x 142) */
-    lv_obj_t *c_ext = create_card(p, "Extra", 336, 142);
+    /* Right Bottom: Extra Group (336 x 172) */
+    lv_obj_t *c_ext = create_card(p, "Extra", 336, 172);
     lv_obj_align(c_ext, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
     lv_obj_t *l_bud = lv_label_create(c_ext);
     lv_label_set_text(l_bud, "Buddy (Bambuddy)");
     lv_obj_set_style_text_font(l_bud, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(l_bud, COL_TEXT, 0);
-    lv_obj_align(l_bud, LV_ALIGN_TOP_LEFT, 0, 26);
+    lv_obj_align(l_bud, LV_ALIGN_TOP_LEFT, 0, 24);
 
     lv_obj_t *sw_bud = lv_switch_create(c_ext);
     lv_obj_set_size(sw_bud, 46, 24);
     if (bambuddy_client_is_enabled()) {
         lv_obj_add_state(sw_bud, LV_STATE_CHECKED);
     }
-    lv_obj_align(sw_bud, LV_ALIGN_TOP_RIGHT, 0, 22);
+    lv_obj_align(sw_bud, LV_ALIGN_TOP_RIGHT, 0, 20);
     lv_obj_add_event_cb(sw_bud, on_buddy_toggle, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *l_br = lv_label_create(c_ext);
     lv_label_set_text(l_br, "Branch Plus");
     lv_obj_set_style_text_font(l_br, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(l_br, COL_TEXT, 0);
-    lv_obj_align(l_br, LV_ALIGN_TOP_LEFT, 0, 62);
+    lv_obj_align(l_br, LV_ALIGN_TOP_LEFT, 0, 56);
 
     lv_obj_t *sw_br = lv_switch_create(c_ext);
     lv_obj_set_size(sw_br, 46, 24);
     if (branch_client_is_enabled()) {
         lv_obj_add_state(sw_br, LV_STATE_CHECKED);
     }
-    lv_obj_align(sw_br, LV_ALIGN_TOP_RIGHT, 0, 58);
+    lv_obj_align(sw_br, LV_ALIGN_TOP_RIGHT, 0, 52);
     lv_obj_add_event_cb(sw_br, on_branch_toggle, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *l_br_note = lv_label_create(c_ext);
-    lv_label_set_text(l_br_note, "Needs github.com/Rehaell/pandabranchcustom");
+    lv_label_set_text(l_br_note, "github.com/Rehaell/pandabranchcustom");
     lv_obj_set_style_text_font(l_br_note, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(l_br_note, COL_MUTED, 0);
     lv_obj_set_width(l_br_note, 310);
     lv_label_set_long_mode(l_br_note, LV_LABEL_LONG_DOT);
-    lv_obj_align(l_br_note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_align(l_br_note, LV_ALIGN_TOP_LEFT, 0, 82);
+
+    lv_obj_t *l_cs = lv_label_create(c_ext);
+    lv_label_set_text(l_cs, "Cam Snaps");
+    lv_obj_set_style_text_font(l_cs, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(l_cs, COL_TEXT, 0);
+    lv_obj_align(l_cs, LV_ALIGN_BOTTOM_LEFT, 0, -4);
+
+    lv_obj_t *sw_cs = lv_switch_create(c_ext);
+    lv_obj_set_size(sw_cs, 46, 24);
+    if (cam_snaps_is_enabled()) {
+        lv_obj_add_state(sw_cs, LV_STATE_CHECKED);
+    }
+    lv_obj_align(sw_cs, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_add_event_cb(sw_cs, on_camsnaps_toggle, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
 /* ---------------- Public Entrypoint ---------------- */
@@ -2813,19 +3182,23 @@ esp_err_t ui_dashboard_init(void)
 
     bool buddy_en  = bambuddy_client_is_enabled();
     bool branch_en = branch_client_is_enabled();
+    bool snaps_en  = cam_snaps_is_enabled();
     const char *nav_labels[NUM_PAGES] = {
         LV_SYMBOL_HOME "\nHome",
         LV_SYMBOL_SETTINGS "\nControl",
         LV_SYMBOL_LIST "\nAMS",
         LV_SYMBOL_EYE_OPEN "\nBuddy",
         LV_SYMBOL_CHARGE "\nBranch",
+        LV_SYMBOL_IMAGE "\nSnaps",
         LV_SYMBOL_WIFI "\nPrinters",
         LV_SYMBOL_EDIT "\nSettings",
     };
-    int vis_nav = 5 + (buddy_en ? 1 : 0) + (branch_en ? 1 : 0);
-    lv_coord_t nav_h = (lv_coord_t)((424 - (vis_nav - 1) * 6) / vis_nav);
+    int vis_nav = 5 + (buddy_en ? 1 : 0) + (branch_en ? 1 : 0) + (snaps_en ? 1 : 0);
+    lv_coord_t pad_r = (vis_nav >= 8) ? 4 : 6;
+    lv_obj_set_style_pad_row(rail, pad_r, 0);
+    lv_coord_t nav_h = (lv_coord_t)((424 - (vis_nav - 1) * pad_r) / vis_nav);
     for (int i = 0; i < NUM_PAGES; i++) {
-        if ((i == 3 && !buddy_en) || (i == 4 && !branch_en)) {
+        if ((i == 3 && !buddy_en) || (i == 4 && !branch_en) || (i == 5 && !snaps_en)) {
             s_nav_btns[i] = NULL;
             continue;
         }
@@ -2837,7 +3210,7 @@ esp_err_t ui_dashboard_init(void)
 
     /* Main Content Container (704 x 436) */
     for (int i = 0; i < NUM_PAGES; i++) {
-        if ((i == 3 && !buddy_en) || (i == 4 && !branch_en)) {
+        if ((i == 3 && !buddy_en) || (i == 4 && !branch_en) || (i == 5 && !snaps_en)) {
             s_pages[i] = NULL;
             continue;
         }
@@ -2860,8 +3233,11 @@ esp_err_t ui_dashboard_init(void)
     if (branch_en) {
         build_branch_page(s_pages[4]);
     }
-    build_printers_page(s_pages[5]);
-    build_settings_page(s_pages[6]);
+    if (snaps_en) {
+        build_snaps_page(s_pages[5]);
+    }
+    build_printers_page(s_pages[6]);
+    build_settings_page(s_pages[7]);
 
     select_page(0);
     refresh_power_buttons();

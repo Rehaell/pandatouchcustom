@@ -5,6 +5,7 @@
 #include "bambu/bambu_thumb.h"
 #include "bambu/bambuddy_client.h"
 #include "bambu/branch_client.h"
+#include "bambu/cam_snaps.h"
 #include "drivers/backlight.h"
 #include "drivers/display_rgb.h"
 #include "drivers/ota_server.h"
@@ -53,6 +54,7 @@ void app_main(void)
     ESP_ERROR_CHECK(bambu_thumb_init());
     ESP_ERROR_CHECK(bambuddy_client_init());
     ESP_ERROR_CHECK(branch_client_init());
+    ESP_ERROR_CHECK(cam_snaps_init());
     ESP_ERROR_CHECK(bambu_mqtt_init());
 
     /* 7. Initialize Wi-Fi STA mode, SSDP discovery & Web OTA/Config server */
