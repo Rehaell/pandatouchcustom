@@ -29,6 +29,7 @@ static uint8_t           s_bl_timeout_min  = 0; /* 0=Always on, 1, 5, 15, 30 */
 static uint8_t           s_sleep_min       = 0; /* 0=OFF, 5, 15 */
 static bool              s_is_printing     = false;
 static int64_t           s_last_act_ms     = 0;
+static int64_t           s_idle_since_ms   = 0;
 
 static uint32_t pct_to_duty(uint8_t pct)
 {
@@ -71,13 +72,21 @@ static void backlight_task(void *arg)
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
 
-        int64_t idle_ms = now_ms - s_last_act_ms;
-        if (idle_ms < 0) idle_ms = 0;
+        int64_t touch_idle_ms = now_ms - s_last_act_ms;
+        if (touch_idle_ms < 0) touch_idle_ms = 0;
+
+        if (s_is_printing) {
+            s_idle_since_ms = now_ms;
+        }
+        int64_t printer_idle_ms = now_ms - s_idle_since_ms;
+        if (printer_idle_ms < 0) printer_idle_ms = 0;
 
         bl_state_t desired = BL_STATE_ACTIVE;
-        if (!s_is_printing && s_sleep_min > 0 && idle_ms >= (int64_t)s_sleep_min * 60000LL) {
+        if (!s_is_printing && s_sleep_min > 0 &&
+            touch_idle_ms   >= (int64_t)s_sleep_min * 60000LL &&
+            printer_idle_ms >= (int64_t)s_sleep_min * 60000LL) {
             desired = BL_STATE_SLEEP;
-        } else if (s_bl_timeout_min > 0 && idle_ms >= (int64_t)s_bl_timeout_min * 60000LL) {
+        } else if (s_bl_timeout_min > 0 && touch_idle_ms >= (int64_t)s_bl_timeout_min * 60000LL) {
             desired = BL_STATE_DIM;
         }
 
@@ -176,10 +185,11 @@ esp_err_t backlight_init(void)
         nvs_close(nvs);
     }
 
-    s_state       = BL_STATE_ACTIVE;
-    s_target_pct  = s_active_pct;
-    s_current_pct = 10; /* Ramp up smoothly on boot */
-    s_last_act_ms = esp_timer_get_time() / 1000;
+    s_state         = BL_STATE_ACTIVE;
+    s_target_pct    = s_active_pct;
+    s_current_pct   = 10; /* Ramp up smoothly on boot */
+    s_last_act_ms   = esp_timer_get_time() / 1000;
+    s_idle_since_ms = s_last_act_ms;
 
     ledc_channel_config_t ch_cfg = {
         .gpio_num       = PANDA_BL_PIN,
@@ -299,11 +309,17 @@ bool backlight_notify_activity(void)
 void backlight_set_printing(bool is_printing)
 {
     if (!s_lock) return;
+    int64_t now_ms = esp_timer_get_time() / 1000;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool started = (!s_is_printing && is_printing);
+    bool ended   = (s_is_printing && !is_printing);
     s_is_printing = is_printing;
+    if (is_printing || ended) {
+        /* While active (or right as printer becomes idle), reset idle-sleep countdown */
+        s_idle_since_ms = now_ms;
+    }
     if (started && s_state == BL_STATE_SLEEP) {
-        s_last_act_ms = esp_timer_get_time() / 1000;
+        s_last_act_ms = now_ms;
         s_state       = BL_STATE_ACTIVE;
         s_target_pct  = s_active_pct;
     }

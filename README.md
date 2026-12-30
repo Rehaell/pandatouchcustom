@@ -1,6 +1,6 @@
 # BIGTREETECH Panda Touch — Custom ESP-IDF Firmware
 
-An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETECH Panda Touch** (ESP32-S3R8, 5" 800×480 RGB IPS, GT911 touch, Panda Sense AHT30), featuring full Bambu Lab LAN-Mode printer control, a mirrored Web UI dashboard, Over-The-Air (OTA) updates, and optional Bambuddy and Panda Branch Plus integrations.
+An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETECH Panda Touch** (ESP32-S3R8, 5" 800×480 RGB IPS, GT911 touch, Panda Sense AHT30), featuring full Bambu Lab LAN-Mode printer control, a mirrored Web UI dashboard, Over-The-Air (OTA) updates, and optional **Bambuddy**, **Panda Branch Plus**, and **Cam Snaps** integrations.
 
 ---
 
@@ -14,13 +14,13 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 | :---: | :---: |
 | ![AMS](docs/screenshots/ams.png) | ![Buddy](docs/screenshots/buddy.png) |
 
-| Branch (Panda Branch Plus) | Printers |
+| Branch (Panda Branch Plus) | Snaps (Cam Snaps) |
 | :---: | :---: |
-| ![Branch](docs/screenshots/branch.png) | ![Printers](docs/screenshots/printers.png) |
+| ![Branch](docs/screenshots/branch.png) | ![Snaps](docs/screenshots/snaps.png) |
 
-| Settings & OTA |
-| :---: |
-| ![Settings & OTA](docs/screenshots/settings.png) |
+| Printers | Settings & OTA |
+| :---: | :---: |
+| ![Printers](docs/screenshots/printers.png) | ![Settings & OTA](docs/screenshots/settings.png) |
 
 ---
 
@@ -36,7 +36,7 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 ### Hardware & Core Drivers
 - **800×480 16-bit RGB565 IPS Display** (`esp_lcd_panel_rgb`, DE mode, 14.8 MHz PCLK, dual PSRAM framebuffers + internal SRAM bounce buffer)
 - **Goodix GT911 Capacitive Touch** on `I2C0` with automatic `0x5D` / `0x14` address detection
-- **Ultrasonic 25 kHz Backlight & Idle Sleep** on `GPIO21` with adjustable active brightness (`10–100%`, persisted to NVS), configurable dim timeout (`1`, `5`, `15`, `30` min, or `Always on`, dimming to `5%`), plus screen-off idle sleep when not printing (`OFF`, `5`, `15` min) with Wi-Fi modem sleep, tap-to-wake, and a responsive Web UI
+- **Ultrasonic 25 kHz Backlight & Idle Sleep** on `GPIO21` with adjustable active brightness (`10–100%`, persisted to NVS), configurable dim timeout (`1`, `5`, `15`, `30` min, or `Always on`, dimming to `5%`), plus screen-off idle sleep (`OFF`, `5`, `15` min) that **only triggers when the printer is truly idle** (never while printing, heating, or running a stage) with Wi-Fi modem sleep, tap-to-wake, and a responsive Web UI
 - **Panda Sense (AHT30)** ambient temperature & humidity sensor on expansion `I2C1` (`GPIO3`/`GPIO4`, `0x38`) with CRC-8 verification
 - **Wi-Fi STA Manager & Network Clock** with AP scanning, on-screen keyboard, NVS credential storage, SNTP time sync, and configurable UTC timezone offset
 
@@ -49,6 +49,7 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
   - When idle or finished: displays the embedded chibi cyberpunk panda mascot
 - **Optional Bambuddy Module (`Settings → Extra → Buddy`)**: displays Bambuddy fleet status, print queue, recent archives, and statistics. Disabling it reboots the device and completely unloads the Bambuddy task, buffers, and UI widgets to maximize free RAM and speed.
 - **Optional Panda Branch Plus Module (`Settings → Extra → Branch Plus`)**: controls all **5× 5V USB Type-C** (`5V-OUT 1..5`) and **5× 24V MX3.0** (`24V-OUT 1..5`) power outputs with per-port overcurrent fault warnings and All ON/OFF controls, supporting both **Direct (ESP-IDF)** and **ESPHome** modes for boards flashed with [Rehaell/pandabranchcustom](https://github.com/Rehaell/pandabranchcustom). Disabling it reboots and unloads the module to save RAM.
+- **Optional Cam Snaps Module (`Settings → Extra → Cam Snaps`)**: displays a direct LAN camera snapshot (`HTTP/HTTPS` JPEG/PNG) or low-bitrate **MJPEG RTSP** sub-stream (`≤ 640×480`; ESP32-S3 has no H.264 decoder) cropped-in on the Home screen, with tap-to-enlarge fullscreen lightbox and a dedicated **Snaps** configuration/preview screen. Disabling it reboots and unloads the module to save RAM.
 
 ### Touchscreen & Mirrored Web UI (`http://<device-ip>/`)
 1. **Home** — Print status with horizontal progress bar, start time, layer counter, ETA & finish clock time, Pause/Resume & Stop controls, Current Layer / Idle mascot preview, Thermals & Light (clickable Nozzle/Heatbed tiles + Panda Sense Ambient/Humidity tiles + Chamber Light toggle), Filaments bar (`A1`–`A4` + `Ext` spool icons with color & material, tapping opens AMS), and Print Speed (`Silent`, `Normal`, `Fast`, `Faster`)
@@ -56,8 +57,9 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
 3. **AMS** — 4 AMS slots + External Spool with filament color & type editor popups, Load/Unload controls, and active tray indicator
 4. **Buddy** *(optional)* — Bambuddy fleet overview, queue, archives, and cog configuration modal
 5. **Branch** *(optional)* — Panda Branch Plus 5V USB & 24V MX3.0 port toggles, All ON/OFF rail buttons, per-port overcurrent fault warnings, and cog configuration modal (Direct vs ESPHome)
-6. **Printers** — Saved printer slots (Select / Edit / Delete) and live LAN SSDP discovery list
-7. **Settings & OTA** — Wi-Fi scanner (dynamically compacted on the touchscreen when connected), Brightness slider (`10–100%`), Backlight Timeout (`1m` / `5m` / `15m` / `30m` / `Always on`), Device Sleep when not printing (`OFF` / `5m` / `15m`), CPU & SRAM/PSRAM telemetry, Web OTA `.bin` upload, OTA slot switcher, Reboot, and **Extra** toggles (**Buddy** & **Branch Plus**)
+6. **Snaps** *(optional)* — LAN camera snapshot (HTTP JPEG/PNG) or low-bitrate MJPEG RTSP stream configuration & live preview; when configured, replaces the Home screen thumbnail cropped-in and opens a full-size lightbox when tapped
+7. **Printers** — Saved printer slots (Select / Edit / Delete) and live LAN SSDP discovery list
+8. **Settings & OTA** — Wi-Fi scanner (dynamically compacted on the touchscreen when connected), Brightness slider (`10–100%`), Backlight Timeout (`1m` / `5m` / `15m` / `30m` / `Always on`), Device Sleep when idle (`OFF` / `5m` / `15m`), CPU & SRAM/PSRAM telemetry, Web OTA `.bin` upload, OTA slot switcher, Reboot, and **Extra** toggles (**Buddy**, **Branch Plus**, **Cam Snaps**)
 
 ---
 
@@ -89,9 +91,10 @@ An open-source **ESP-IDF v5.x + LVGL v8.4** custom firmware for the **BIGTREETEC
         │   ├── bambu_mqtt.[ch]      # Bambu Lab LAN-Mode MQTTS client
         │   ├── bambu_thumb.[ch]     # Live camera / FTPS .3mf / Bambuddy thumbnails
         │   ├── bambuddy_client.[ch] # Optional Bambuddy REST API client
-        │   └── branch_client.[ch]   # Optional Panda Branch Plus Direct/ESPHome client
+        │   ├── branch_client.[ch]   # Optional Panda Branch Plus Direct/ESPHome client
+        │   └── cam_snaps.[ch]       # Optional LAN HTTP snapshot / RTSP MJPEG client
         ├── ui/
-        │   └── ui_dashboard.[ch]    # 7-screen LVGL touchscreen interface
+        │   └── ui_dashboard.[ch]    # 8-screen LVGL touchscreen interface
         └── web/
             ├── index.html           # Embedded single-page Web UI dashboard
             └── panda_idle.png       # Embedded idle mascot image

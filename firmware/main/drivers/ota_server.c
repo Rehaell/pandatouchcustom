@@ -361,6 +361,7 @@ static esp_err_t handle_api_state_get(httpd_req_t *req)
         cJSON_AddNumberToObject(jcs, "ver", (double)csst.ver);
         cJSON_AddNumberToObject(jcs, "width", csst.width);
         cJSON_AddNumberToObject(jcs, "height", csst.height);
+        cJSON_AddStringToObject(jcs, "mode", cscfg.mode == CAM_SNAPS_MODE_RTSP ? "rtsp" : "http");
         cJSON_AddStringToObject(jcs, "url", cscfg.url);
         cJSON_AddNumberToObject(jcs, "interval", cscfg.interval_sec);
         cJSON_AddStringToObject(jcs, "error", csst.error_msg);
@@ -555,11 +556,14 @@ static esp_err_t handle_api_cmd_post(httpd_req_t *req)
         schedule_reboot();
         return ESP_OK;
     } else if (strcmp(cmd, "set_camsnaps_config") == 0) {
+        const cJSON *jm = cJSON_GetObjectItem(root, "mode");
         const cJSON *ju = cJSON_GetObjectItem(root, "url");
         const cJSON *ji = cJSON_GetObjectItem(root, "interval");
+        cam_snaps_mode_t mode = (cJSON_IsString(jm) && jm->valuestring && strcmp(jm->valuestring, "rtsp") == 0)
+                                ? CAM_SNAPS_MODE_RTSP : CAM_SNAPS_MODE_HTTP;
         const char *url = (cJSON_IsString(ju) && ju->valuestring) ? ju->valuestring : "";
         uint16_t iv = cJSON_IsNumber(ji) ? (uint16_t)ji->valueint : 5;
-        err = cam_snaps_set_config(url, iv);
+        err = cam_snaps_set_config(mode, url, iv);
     } else if (strcmp(cmd, "refresh_camsnaps") == 0) {
         cam_snaps_refresh();
         err = ESP_OK;

@@ -173,6 +173,10 @@ static lv_obj_t *s_csmodal              = NULL;
 static lv_obj_t *s_ta_csurl             = NULL;
 static lv_obj_t *s_cskb                 = NULL;
 static lv_obj_t *s_cs_iv_btns[4]        = {0};
+static lv_obj_t *s_cs_btn_http          = NULL;
+static lv_obj_t *s_cs_btn_rtsp          = NULL;
+static lv_obj_t *s_cs_lbl_note          = NULL;
+static cam_snaps_mode_t s_cs_edit_mode  = CAM_SNAPS_MODE_HTTP;
 static uint16_t  s_cs_edit_iv           = 5;
 static uint8_t  *s_lv_snap_buf          = NULL;
 static lv_img_dsc_t s_lv_snap_dsc       = {0};
@@ -1310,8 +1314,10 @@ static void apply_snap_to_img(lv_obj_t *img, uint32_t box_w, uint32_t box_h, boo
     uint32_t zoom = cover ? ((zx > zy) ? zx : zy) : ((zx < zy) ? zx : zy);
     if (zoom < 16) zoom = 16;
     if (zoom > 512) zoom = 512;
-    lv_img_set_zoom(img, (uint16_t)zoom);
     lv_img_set_src(img, &s_lv_snap_dsc);
+    lv_img_set_pivot(img, s_lv_snap_w / 2, s_lv_snap_h / 2);
+    lv_img_set_zoom(img, (uint16_t)zoom);
+    lv_obj_center(img);
     lv_obj_clear_flag(img, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -1374,8 +1380,42 @@ static void close_cs_modal(void)
         s_csmodal = NULL;
         s_ta_csurl = NULL;
         s_cskb = NULL;
+        s_cs_btn_http = NULL;
+        s_cs_btn_rtsp = NULL;
+        s_cs_lbl_note = NULL;
         for (int i = 0; i < 4; i++) s_cs_iv_btns[i] = NULL;
     }
+}
+
+static void refresh_cs_mode_ui(void)
+{
+    bool is_rtsp = (s_cs_edit_mode == CAM_SNAPS_MODE_RTSP);
+    if (s_cs_btn_http) {
+        lv_obj_set_style_bg_color(s_cs_btn_http, !is_rtsp ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_cs_btn_http, 0);
+        if (l) lv_obj_set_style_text_color(l, !is_rtsp ? COL_BG : COL_TEXT, 0);
+    }
+    if (s_cs_btn_rtsp) {
+        lv_obj_set_style_bg_color(s_cs_btn_rtsp, is_rtsp ? COL_ACCENT : COL_SURFACE_ALT, 0);
+        lv_obj_t *l = lv_obj_get_child(s_cs_btn_rtsp, 0);
+        if (l) lv_obj_set_style_text_color(l, is_rtsp ? COL_BG : COL_TEXT, 0);
+    }
+    if (s_ta_csurl) {
+        lv_textarea_set_placeholder_text(s_ta_csurl,
+            is_rtsp ? "rtsp://192.168.20.202:554/stream" : "http://192.168.20.242/snapshot/latest.jpg");
+    }
+    if (s_cs_lbl_note) {
+        lv_label_set_text(s_cs_lbl_note,
+            is_rtsp
+                ? "RTSP Note: ESP32-S3 has no H.264 decoder. Use low-bitrate MJPEG <= 640x480 (320x240-480x320)."
+                : "Direct JPEG/PNG URL (e.g. http://192.168.20.242/snapshot/latest.jpg). Easier via Web UI.");
+    }
+}
+
+static void on_cs_mode_click(lv_event_t *e)
+{
+    s_cs_edit_mode = (cam_snaps_mode_t)(intptr_t)lv_event_get_user_data(e);
+    refresh_cs_mode_ui();
 }
 
 static void refresh_cs_iv_btns(void)
@@ -1399,7 +1439,7 @@ static void on_cs_save(lv_event_t *e)
 {
     (void)e;
     if (!s_ta_csurl) return;
-    cam_snaps_set_config(lv_textarea_get_text(s_ta_csurl), s_cs_edit_iv);
+    cam_snaps_set_config(s_cs_edit_mode, lv_textarea_get_text(s_ta_csurl), s_cs_edit_iv);
     close_cs_modal();
 }
 
@@ -1416,7 +1456,8 @@ static void open_cs_cfg_modal(lv_event_t *e)
 
     cam_snaps_cfg_t cfg = {0};
     cam_snaps_get_config(&cfg);
-    s_cs_edit_iv = cfg.interval_sec ? cfg.interval_sec : 5;
+    s_cs_edit_mode = cfg.mode;
+    s_cs_edit_iv   = cfg.interval_sec ? cfg.interval_sec : 5;
 
     s_csmodal = lv_obj_create(lv_layer_top());
     lv_obj_set_size(s_csmodal, PANDA_LCD_H_RES, PANDA_LCD_V_RES);
@@ -1426,43 +1467,52 @@ static void open_cs_cfg_modal(lv_event_t *e)
     lv_obj_set_style_radius(s_csmodal, 0, 0);
     lv_obj_set_style_pad_all(s_csmodal, 0, 0);
 
-    lv_obj_t *box = create_card(s_csmodal, "Configure Cam Snaps", 640, 240);
-    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_t *box = create_card(s_csmodal, "Configure Cam Snaps", 660, 250);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 8);
 
-    lv_obj_t *lu = lv_label_create(box);
-    lv_label_set_text(lu, "Snapshot URL:");
-    lv_obj_set_style_text_color(lu, COL_MUTED, 0);
-    lv_obj_align(lu, LV_ALIGN_TOP_LEFT, 0, 32);
+    lv_obj_t *lm = lv_label_create(box);
+    lv_label_set_text(lm, "Mode:");
+    lv_obj_set_style_text_color(lm, COL_MUTED, 0);
+    lv_obj_align(lm, LV_ALIGN_TOP_LEFT, 0, 28);
 
-    s_ta_csurl = lv_textarea_create(box);
-    lv_textarea_set_one_line(s_ta_csurl, true);
-    lv_textarea_set_placeholder_text(s_ta_csurl, "http://192.168.1.50/snapshot.jpg");
-    lv_textarea_set_text(s_ta_csurl, cfg.url);
-    lv_obj_set_size(s_ta_csurl, 480, 38);
-    lv_obj_align(s_ta_csurl, LV_ALIGN_TOP_RIGHT, 0, 24);
+    s_cs_btn_http = create_btn(box, "Snapshot (HTTP)", 170, 32, COL_SURFACE_ALT, COL_TEXT,
+                               on_cs_mode_click, (void *)(intptr_t)CAM_SNAPS_MODE_HTTP);
+    lv_obj_align(s_cs_btn_http, LV_ALIGN_TOP_LEFT, 118, 22);
 
-    lv_obj_t *li = lv_label_create(box);
-    lv_label_set_text(li, "Refresh:");
-    lv_obj_set_style_text_color(li, COL_MUTED, 0);
-    lv_obj_align(li, LV_ALIGN_TOP_LEFT, 0, 82);
+    s_cs_btn_rtsp = create_btn(box, "RTSP Stream", 150, 32, COL_SURFACE_ALT, COL_TEXT,
+                               on_cs_mode_click, (void *)(intptr_t)CAM_SNAPS_MODE_RTSP);
+    lv_obj_align(s_cs_btn_rtsp, LV_ALIGN_TOP_LEFT, 298, 22);
 
     const char *iv_lbls[4] = { "2s", "5s", "10s", "30s" };
     for (int i = 0; i < 4; i++) {
-        s_cs_iv_btns[i] = create_btn(box, iv_lbls[i], 76, 34, COL_SURFACE_ALT, COL_TEXT,
+        s_cs_iv_btns[i] = create_btn(box, iv_lbls[i], 42, 32, COL_SURFACE_ALT, COL_TEXT,
                                      on_cs_iv_click, (void *)(uintptr_t)s_cs_iv_vals[i]);
-        lv_obj_align(s_cs_iv_btns[i], LV_ALIGN_TOP_LEFT, 134 + i * 84, 74);
+        lv_obj_align(s_cs_iv_btns[i], LV_ALIGN_TOP_RIGHT, -(3 - i) * 46, 22);
     }
     refresh_cs_iv_btns();
 
-    lv_obj_t *lnote = lv_label_create(box);
-    lv_label_set_text(lnote, "Tip: Easier to paste long LAN snapshot URLs via the Web UI.");
-    lv_obj_set_style_text_font(lnote, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(lnote, COL_AMBER, 0);
-    lv_obj_align(lnote, LV_ALIGN_TOP_LEFT, 0, 122);
+    lv_obj_t *lu = lv_label_create(box);
+    lv_label_set_text(lu, "URL:");
+    lv_obj_set_style_text_color(lu, COL_MUTED, 0);
+    lv_obj_align(lu, LV_ALIGN_TOP_LEFT, 0, 74);
 
-    lv_obj_t *bs = create_btn(box, "Save", 140, 38, COL_ACCENT, COL_BG, on_cs_save, NULL);
+    s_ta_csurl = lv_textarea_create(box);
+    lv_textarea_set_one_line(s_ta_csurl, true);
+    lv_textarea_set_text(s_ta_csurl, cfg.url);
+    lv_obj_set_size(s_ta_csurl, 518, 38);
+    lv_obj_align(s_ta_csurl, LV_ALIGN_TOP_RIGHT, 0, 66);
+
+    s_cs_lbl_note = lv_label_create(box);
+    lv_obj_set_style_text_font(s_cs_lbl_note, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_cs_lbl_note, COL_AMBER, 0);
+    lv_obj_set_width(s_cs_lbl_note, 634);
+    lv_label_set_long_mode(s_cs_lbl_note, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_cs_lbl_note, LV_ALIGN_TOP_LEFT, 0, 112);
+    refresh_cs_mode_ui();
+
+    lv_obj_t *bs = create_btn(box, "Save", 140, 36, COL_ACCENT, COL_BG, on_cs_save, NULL);
     lv_obj_align(bs, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_t *bc = create_btn(box, "Cancel", 120, 38, COL_SURFACE_ALT, COL_TEXT, on_cs_cancel, NULL);
+    lv_obj_t *bc = create_btn(box, "Cancel", 120, 36, COL_SURFACE_ALT, COL_TEXT, on_cs_cancel, NULL);
     lv_obj_align(bc, LV_ALIGN_BOTTOM_RIGHT, -150, 0);
 
     s_cskb = lv_keyboard_create(s_csmodal);
@@ -1789,7 +1839,13 @@ static void ui_refresh_cb(lv_timer_t *timer)
     bool is_printing = (strcmp(tel.gcode_state, "RUNNING") == 0 ||
                         strcmp(tel.gcode_state, "PAUSE") == 0 ||
                         strcmp(tel.gcode_state, "PREPARE") == 0);
-    backlight_set_printing(is_printing);
+    /* Active printer (printing, paused, preparing, heating nozzle/bed, or running a stage) -> dim 5% only, never screen-off */
+    bool printer_active = is_printing ||
+                          (tel.nozzle_target > 0.5f) ||
+                          (tel.bed_target > 0.5f) ||
+                          (tel.remaining_min > 0) ||
+                          (tel.notif_level > 0 && strncmp(tel.notif_code, "STAGE_", 6) == 0);
+    backlight_set_printing(printer_active);
     refresh_power_buttons();
     bool th_ready = false, th_loading = false, th_jpeg = false;
     uint32_t th_ver = 0;
@@ -1857,8 +1913,9 @@ static void ui_refresh_cb(lv_timer_t *timer)
                 lv_obj_set_style_text_color(s_lbl_snaps_hdr, COL_RED, 0);
                 if (s_lbl_snaps_meta) lv_label_set_text(s_lbl_snaps_meta, cscfg.url);
             } else {
-                snprintf(buf, sizeof(buf), "Cam Snaps  [Online | %ux%u %s | %us]",
-                         csst.width, csst.height, csst.is_jpeg ? "JPEG" : "PNG", cscfg.interval_sec);
+                const char *mstr = (cscfg.mode == CAM_SNAPS_MODE_RTSP) ? "RTSP" : "HTTP";
+                snprintf(buf, sizeof(buf), "Cam Snaps  [%s | %ux%u %s]",
+                         mstr, csst.width, csst.height, csst.is_jpeg ? "JPEG" : "PNG");
                 lv_label_set_text(s_lbl_snaps_hdr, buf);
                 lv_obj_set_style_text_color(s_lbl_snaps_hdr, COL_ACCENT, 0);
                 if (s_lbl_snaps_meta) lv_label_set_text(s_lbl_snaps_meta, cscfg.url);
@@ -1876,8 +1933,10 @@ static void ui_refresh_cb(lv_timer_t *timer)
         if (s_showing_camsnap || !s_showing_idle) {
             s_showing_camsnap = false;
             s_showing_idle = true;
-            lv_img_set_zoom(s_img_thumb, 256);
             lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
+            lv_img_set_pivot(s_img_thumb, 80, 80);
+            lv_img_set_zoom(s_img_thumb, 256);
+            lv_obj_center(s_img_thumb);
             lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
         }
     } else {
@@ -1905,15 +1964,19 @@ static void ui_refresh_cb(lv_timer_t *timer)
                     uint32_t zoom = (zx < zy) ? zx : zy;
                     if (zoom < 16) zoom = 16;
                     if (zoom > 512) zoom = 512;
-                    lv_img_set_zoom(s_img_thumb, (uint16_t)zoom);
                     lv_img_set_src(s_img_thumb, &s_lv_png_dsc);
+                    lv_img_set_pivot(s_img_thumb, th_w / 2, th_h / 2);
+                    lv_img_set_zoom(s_img_thumb, (uint16_t)zoom);
+                    lv_obj_center(s_img_thumb);
                     lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
                 }
             } else if (!s_showing_idle || s_showing_camsnap) {
                 s_showing_camsnap = false;
                 s_showing_idle = true;
-                lv_img_set_zoom(s_img_thumb, 256);
                 lv_img_set_src(s_img_thumb, &s_idle_png_dsc);
+                lv_img_set_pivot(s_img_thumb, 80, 80);
+                lv_img_set_zoom(s_img_thumb, 256);
+                lv_obj_center(s_img_thumb);
                 lv_obj_clear_flag(s_img_thumb, LV_OBJ_FLAG_HIDDEN);
             }
         }

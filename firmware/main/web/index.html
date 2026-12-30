@@ -400,13 +400,17 @@ progress{width:100%;height:16px;margin-top:8px}
       </div>
 
       <div class="card" style="margin-bottom:12px">
-        <h3>Snapshot Source (LAN)</h3>
+        <h3>Camera Source (LAN)</h3>
+        <div class="row" style="margin-bottom:10px">
+          <button id="csModeHttp" class="btn accent" onclick="selectCsMode('http')">Snapshot (HTTP)</button>
+          <button id="csModeRtsp" class="btn" onclick="selectCsMode('rtsp')">RTSP Stream</button>
+        </div>
         <div class="row" style="gap:8px;align-items:flex-end">
           <div style="flex:1;min-width:220px">
-            <label style="margin-top:0">Direct Snapshot URL (JPEG or PNG)</label>
-            <input id="csUrl" type="text" placeholder="http://192.168.1.50:1984/api/frame.jpeg?src=printer">
+            <label id="csUrlLbl" style="margin-top:0">Direct Snapshot URL (JPEG or PNG)</label>
+            <input id="csUrl" type="text" placeholder="http://192.168.20.242/snapshot/latest.jpg">
           </div>
-          <div style="width:120px">
+          <div id="csIvWrap" style="width:120px">
             <label style="margin-top:0">Refresh</label>
             <select id="csInterval">
               <option value="2">2 sec</option>
@@ -417,7 +421,10 @@ progress{width:100%;height:16px;margin-top:8px}
           </div>
           <button class="btn accent" onclick="saveCamSnaps()">Save &amp; Fetch</button>
         </div>
-        <div class="muted" style="margin-top:8px;font-size:12px">When configured, this snapshot replaces the Home screen thumbnail (cropped to fill) and opens full-size when clicked.</div>
+        <div id="csRtspNote" class="muted" style="margin-top:8px;font-size:12px;color:var(--amber);display:none">
+          <strong>ESP32-S3 Hardware Note:</strong> The ESP32-S3 has no hardware H.264/H.265 decoder and cannot decode HD video streams. Use a low-bitrate <strong>MJPEG</strong> RTSP sub-stream at <strong>&le; 640&times;480</strong> (320&times;240 or 480&times;320 recommended). For H.264 cameras, use Snapshot (HTTP) mode instead.
+        </div>
+        <div id="csHttpNote" class="muted" style="margin-top:8px;font-size:12px">Direct image URL returning only a JPEG or PNG picture (e.g. <code>http://192.168.20.242/snapshot/latest.jpg</code>). Replaces the Home thumbnail cropped to fill; click to enlarge.</div>
       </div>
 
       <div class="card">
@@ -761,10 +768,22 @@ function toggleBranch(en){
 function toggleCamSnaps(en){
   sendCmd({cmd:'set_camsnaps_enabled', enabled:en});
 }
+let csEditMode = 'http';
+function selectCsMode(m){
+  csEditMode = (m === 'rtsp') ? 'rtsp' : 'http';
+  const isR = (csEditMode === 'rtsp');
+  document.getElementById('csModeHttp').className = !isR ? 'btn accent' : 'btn';
+  document.getElementById('csModeRtsp').className =  isR ? 'btn accent' : 'btn';
+  document.getElementById('csUrlLbl').textContent = isR ? 'RTSP MJPEG Stream URL' : 'Direct Snapshot URL (JPEG or PNG)';
+  document.getElementById('csUrl').placeholder    = isR ? 'rtsp://192.168.20.202:554/stream' : 'http://192.168.20.242/snapshot/latest.jpg';
+  document.getElementById('csIvWrap').style.display   = isR ? 'none' : '';
+  document.getElementById('csRtspNote').style.display = isR ? 'block' : 'none';
+  document.getElementById('csHttpNote').style.display = isR ? 'none' : 'block';
+}
 function saveCamSnaps(){
   const url = document.getElementById('csUrl').value.trim();
   const interval = parseInt(document.getElementById('csInterval').value) || 5;
-  sendCmd({cmd:'set_camsnaps_config', url, interval});
+  sendCmd({cmd:'set_camsnaps_config', mode:csEditMode, url, interval});
 }
 function openSnapLightbox(){
   if(!S || !S.camsnaps || !S.camsnaps.enabled || !S.camsnaps.configured || !S.camsnaps.ready) return;
@@ -1083,6 +1102,7 @@ function render(d){
       if(urlIn && document.activeElement !== urlIn && !urlIn.dataset.init){
         urlIn.value = c.url || '';
         urlIn.dataset.init = '1';
+        selectCsMode(c.mode || 'http');
       }
       const ivSel = document.getElementById('csInterval');
       if(ivSel && document.activeElement !== ivSel && !ivSel.dataset.init){

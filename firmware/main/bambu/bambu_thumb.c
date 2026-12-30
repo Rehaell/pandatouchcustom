@@ -472,10 +472,29 @@ static bool fetch_camera_jpeg(const bambu_printer_cfg_t *cfg)
             break;
         }
 
+        /* Ensure JFIF APP0 header right after SOI so LVGL lv_sjpg.c accepts the JPEG */
+        static const uint8_t jfif_sig[10] = { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F' };
+        static const uint8_t jfif_app0[18] = {
+            0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00,
+            0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00
+        };
+        size_t final_len = jlen;
+        if (jlen < sizeof(jfif_sig) || memcmp(jpg, jfif_sig, sizeof(jfif_sig)) != 0) {
+            uint8_t *j2 = heap_caps_malloc(jlen + sizeof(jfif_app0), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (j2) {
+                j2[0] = 0xFF; j2[1] = 0xD8;
+                memcpy(j2 + 2, jfif_app0, sizeof(jfif_app0));
+                memcpy(j2 + 2 + sizeof(jfif_app0), jpg + 2, jlen - 2);
+                free(jpg);
+                jpg = j2;
+                final_len = jlen + sizeof(jfif_app0);
+            }
+        }
+
         xSemaphoreTake(s_lock, portMAX_DELAY);
         free(s_img_buf);
         s_img_buf = jpg;
-        s_img_len = jlen;
+        s_img_len = final_len;
         s_is_jpeg = true;
         s_img_w   = w;
         s_img_h   = h;

@@ -7,9 +7,15 @@
 
 #define CAM_SNAPS_URL_MAX 192
 
+typedef enum {
+    CAM_SNAPS_MODE_HTTP = 0, /* Direct HTTP/HTTPS image snapshot URL (e.g. http://192.168.20.242/snapshot/latest.jpg) */
+    CAM_SNAPS_MODE_RTSP = 1, /* RTSP over TCP MJPEG stream (e.g. rtsp://192.168.20.202:554/stream) */
+} cam_snaps_mode_t;
+
 typedef struct {
-    char     url[CAM_SNAPS_URL_MAX]; /* Direct LAN JPEG/PNG snapshot URL */
-    uint16_t interval_sec;           /* Refresh interval in seconds (2..60, default 5) */
+    cam_snaps_mode_t mode;
+    char             url[CAM_SNAPS_URL_MAX];
+    uint16_t         interval_sec; /* Refresh interval for HTTP snapshot mode (2..60s, default 5) */
 } cam_snaps_cfg_t;
 
 typedef struct {
@@ -36,13 +42,13 @@ bool      cam_snaps_is_enabled(void);
 esp_err_t cam_snaps_set_enabled(bool enabled);
 
 /**
- * Save snapshot URL and refresh interval to NVS and trigger an immediate fetch.
+ * Save source mode (HTTP snapshot vs RTSP MJPEG), URL, and refresh interval to NVS.
  */
-esp_err_t cam_snaps_set_config(const char *url, uint16_t interval_sec);
+esp_err_t cam_snaps_set_config(cam_snaps_mode_t mode, const char *url, uint16_t interval_sec);
 void      cam_snaps_get_config(cam_snaps_cfg_t *out);
 
 /**
- * Trigger an immediate background snapshot fetch.
+ * Trigger an immediate background fetch / reconnect.
  */
 void cam_snaps_refresh(void);
 
@@ -52,7 +58,7 @@ void cam_snaps_refresh(void);
 void cam_snaps_get_status(cam_snaps_status_t *out);
 
 /**
- * Copy the cached snapshot image bytes (JPEG or PNG) into a newly allocated PSRAM buffer.
+ * Copy the cached snapshot/frame bytes (JPEG or PNG) into a newly allocated PSRAM buffer.
  * Caller must free(*out_buf) when returning ESP_OK.
  */
 esp_err_t cam_snaps_copy_image(uint8_t **out_buf, size_t *out_len, bool *out_is_jpeg);
